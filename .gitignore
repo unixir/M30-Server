@@ -1,0 +1,9 @@
+firmware/
+kernel/src/
+kernel/out/
+web/node_modules/
+server/internal/webui/dist/*
+!server/internal/webui/dist/.gitkeep
+*.exe
+.env
+data/

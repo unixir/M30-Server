@@ -1,0 +1,9 @@
+{
+  "name": "M30 Cloud",
+  "short_name": "M30 Cloud",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07070d",
+  "theme_color": "#07070d",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

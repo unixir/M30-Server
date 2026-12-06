@@ -1,0 +1,182 @@
+// Command m30cloud is the whole home server: web UI + API, WebDAV, FTP and the torrent engine.
+package main
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/net/webdav"
+
+	"m30cloud/internal/auth"
+	"m30cloud/internal/drive"
+	"m30cloud/internal/ftpd"
+	"m30cloud/internal/media"
+	"m30cloud/internal/photos"
+	"m30cloud/internal/store"
+	"m30cloud/internal/sysinfo"
+	"m30cloud/internal/torrent"
+	"m30cloud/internal/webui"
+)
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func envInt(key string, def int) int {
+	if v, err := strconv.Atoi(os.Getenv(key)); err == nil {
+		return v
+	}
+	return def
+}
+
+func envFloat(key string, def float64) float64 {
+	if v, err := strconv.ParseFloat(os.Getenv(key), 64); err == nil {
+		return v
+	}
+	return def
+}
+
+func main() {
+	data := env("M30_DATA", "/data")
+	movies := filepath.Join(data, "movies")
+	for _, d := range []string{data, movies, filepath.Join(data, "cache")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			log.Fatal(err)
+		}
+	}
+	db, err := store.Open(filepath.Join(data, "m30cloud.db"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	streamKey, err := store.Secret(db, "stream_key")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	ph := photos.New(db, data)
+	au := &auth.Service{DB: db, OnUser: func(name string) { drive.MakeHome(data, name) }}
+	dr := &drive.Handler{Data: data, OnChange: func(_, rel string) {
+		if strings.HasPrefix(rel, "photos/") {
+			ph.Trigger()
+		}
+	}}
+	md := &media.Service{Root: movies, Cache: filepath.Join(data, "cache", "posters"), Secret: streamKey}
+	tm := &torrent.Manager{DB: db, Cfg: torrent.Config{
+		Incoming:    filepath.Join(movies, "incoming"),
+		Movies:      movies,
+		MaxActive:   envInt("M30_MAX_ACTIVE_TORRENTS", 2),
+		SeedRatio:   envFloat("M30_SEED_RATIO", 1.0),
+		SeedMinutes: envInt("M30_SEED_MINUTES", 30),
+		MinFreeGB:   envFloat("M30_MIN_FREE_GB", 5),
+		DownKBps:    envInt("M30_DOWN_KBPS", 0),
+		UpKBps:      envInt("M30_UP_KBPS", 0),
+		ListenPort:  envInt("M30_TORRENT_PORT", 42069),
+		FreeBytes: func(d string) (uint64, error) {
+			_, free, err := sysinfo.Disk(d)
+			return free, err
+		},
+	}}
+	if err := tm.Start(); err != nil {
+		log.Fatalf("torrent: %v", err)
+	}
+	defer tm.Close()
+	si := &sysinfo.Service{Data: data, Sysfs: env("M30_SYSFS", "/sys"), Proc: "/proc", Free: sysinfo.Disk}
+
+	mux := http.NewServeMux()
+	au.Routes(mux)
+	dr.Routes(mux, au.Require)
+	ph.Routes(mux, au.Require)
+	md.Routes(mux, au.Require)
+	tm.Routes(mux, au.Require)
+	si.Routes(mux, au.Require)
+	mux.Handle("/dav/", davHandler(data, au, ph))
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	mux.Handle("/", webui.Handler())
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go ph.Run(ctx)
+	go (&ftpd.Driver{
+		Addr: env("M30_FTP_ADDR", ":2121"), PasvStart: envInt("M30_FTP_PASV_START", 30000),
+		PasvEnd: envInt("M30_FTP_PASV_END", 30009), Root: movies, Auth: au,
+	}).Run()
+
+	srv := &http.Server{
+		Addr:              env("M30_ADDR", ":8080"),
+		Handler:           securityHeaders(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		// No Read/WriteTimeout: uploads and movie streams legitimately run for hours.
+	}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	log.Printf("m30cloud listening on %s (data %s)", srv.Addr, data)
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "same-origin")
+		h.Set("X-Frame-Options", "SAMEORIGIN") // the Drive previews PDFs in a same-origin iframe
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; "+
+			"style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// davHandler exposes each user's home folder over WebDAV (Basic auth) for phone backup apps:
+// /dav/photos/ is where PhotoSync / FolderSync upload.
+func davHandler(data string, au *auth.Service, ph *photos.Service) http.Handler {
+	var mu sync.Mutex
+	locks := map[string]webdav.LockSystem{}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name, pass, ok := r.BasicAuth()
+		var u *auth.User
+		if ok {
+			u = au.BasicLimited(auth.ClientIP(r), name, pass)
+		}
+		if u == nil {
+			w.Header().Set("WWW-Authenticate", `Basic realm="M30 Cloud", charset="UTF-8"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		ls := locks[u.Name]
+		if ls == nil {
+			ls = webdav.NewMemLS()
+			locks[u.Name] = ls
+		}
+		mu.Unlock()
+		h := &webdav.Handler{
+			Prefix:     "/dav",
+			FileSystem: webdav.Dir(drive.Home(data, u.Name)),
+			LockSystem: ls,
+			Logger: func(r *http.Request, err error) {
+				if err == nil && (r.Method == "PUT" || r.Method == "MOVE" || r.Method == "DELETE") {
+					ph.Trigger()
+				}
+			},
+		}
+		h.ServeHTTP(w, r)
+	})
+}

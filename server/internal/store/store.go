@@ -1,0 +1,59 @@
+// Package store opens the SQLite database and applies the schema.
+package store
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+
+	_ "modernc.org/sqlite"
+)
+
+const schema = `
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, hash TEXT NOT NULL,
+  admin INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS photos (
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  path TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, taken INTEGER NOT NULL,
+  kind TEXT NOT NULL, sha TEXT NOT NULL, UNIQUE(user_id, path));
+CREATE INDEX IF NOT EXISTS photos_taken ON photos(user_id, taken DESC);
+CREATE TABLE IF NOT EXISTS torrents (
+  id INTEGER PRIMARY KEY, infohash TEXT NOT NULL UNIQUE, name TEXT NOT NULL, source BLOB NOT NULL,
+  status TEXT NOT NULL, added INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+`
+
+func Open(path string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // SQLite has one writer; one connection avoids SQLITE_BUSY entirely
+	if _, err := db.Exec(schema); err != nil {
+		return nil, err
+	}
+	return db, nil
+}
+
+// Secret returns a persistent random value stored under key, creating it on first use.
+func Secret(db *sql.DB, key string) ([]byte, error) {
+	var v string
+	err := db.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&v)
+	if err == sql.ErrNoRows {
+		b := make([]byte, 32)
+		if _, err := rand.Read(b); err != nil {
+			return nil, err
+		}
+		v = hex.EncodeToString(b)
+		_, err = db.Exec(`INSERT INTO settings(key,value) VALUES(?,?)`, key, v)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return hex.DecodeString(v)
+}

@@ -1,0 +1,352 @@
+// Package photos indexes each user's photos/ folder into a timeline and serves thumbnails.
+// Image work is delegated to libvips (vipsthumbnail/vipsheader: JPEG, PNG, HEIC, WebP, auto-rotate)
+// and ffmpeg (video), both installed in the container image.
+package photos
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"m30cloud/internal/auth"
+	"m30cloud/internal/drive"
+	"m30cloud/internal/httpx"
+)
+
+var (
+	imageExt = map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".heic": true, ".heif": true, ".webp": true, ".gif": true}
+	videoExt = map[string]bool{".mp4": true, ".mov": true, ".m4v": true, ".3gp": true, ".mkv": true, ".webm": true}
+	// Browsers can't show these, so the viewer gets a converted JPEG preview instead of the original.
+	needsPreview = map[string]bool{".heic": true, ".heif": true}
+)
+
+func Kind(name string) string {
+	ext := strings.ToLower(filepath.Ext(name))
+	switch {
+	case imageExt[ext]:
+		return "image"
+	case videoExt[ext]:
+		return "video"
+	}
+	return ""
+}
+
+type Service struct {
+	DB      *sql.DB
+	Data    string
+	trigger chan struct{}
+	thumbMu sync.Mutex // one conversion at a time; the phone's CPU is the bottleneck
+}
+
+func New(db *sql.DB, data string) *Service {
+	return &Service{DB: db, Data: data, trigger: make(chan struct{}, 1)}
+}
+
+func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler) {
+	mux.Handle("GET /api/photos", req(http.HandlerFunc(s.list)))
+	mux.Handle("GET /api/photos/{id}/thumb", req(http.HandlerFunc(s.thumb)))
+	mux.Handle("GET /api/photos/{id}/view", req(http.HandlerFunc(s.view)))
+	mux.Handle("POST /api/photos/rescan", req(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.Trigger()
+		w.WriteHeader(http.StatusAccepted)
+	})))
+}
+
+// Trigger asks the indexer to rescan soon (coalesces bursts, e.g. a phone syncing 500 photos).
+func (s *Service) Trigger() {
+	select {
+	case s.trigger <- struct{}{}:
+	default:
+	}
+}
+
+// Run rescans every 10 minutes and shortly after any Trigger.
+func (s *Service) Run(ctx context.Context) {
+	tick := time.NewTicker(10 * time.Minute)
+	defer tick.Stop()
+	s.ScanAll()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		case <-s.trigger:
+			time.Sleep(15 * time.Second) // let a sync burst finish
+		}
+		s.ScanAll()
+	}
+}
+
+func (s *Service) ScanAll() {
+	rows, err := s.DB.Query(`SELECT id,name FROM users`)
+	if err != nil {
+		return
+	}
+	type u struct {
+		id   int64
+		name string
+	}
+	var users []u
+	for rows.Next() {
+		var x u
+		_ = rows.Scan(&x.id, &x.name)
+		users = append(users, x)
+	}
+	rows.Close()
+	for _, x := range users {
+		if err := s.scanUser(x.id, x.name); err != nil {
+			log.Printf("photos: scan %s: %v", x.name, err)
+		}
+	}
+}
+
+type known struct {
+	id          int64
+	size, mtime int64
+}
+
+func (s *Service) scanUser(uid int64, name string) error {
+	root := filepath.Join(drive.Home(s.Data, name), "photos")
+	existing := map[string]known{}
+	rows, err := s.DB.Query(`SELECT id,path,size,mtime FROM photos WHERE user_id=?`, uid)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var k known
+		var p string
+		_ = rows.Scan(&k.id, &p, &k.size, &k.mtime)
+		existing[p] = k
+	}
+	rows.Close()
+
+	seen := map[string]bool{}
+	err = filepath.WalkDir(root, func(p string, de fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if strings.HasPrefix(de.Name(), ".") {
+			if de.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		kind := Kind(de.Name())
+		if de.IsDir() || kind == "" {
+			return nil
+		}
+		info, err := de.Info()
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, p)
+		rel = filepath.ToSlash(rel)
+		seen[rel] = true
+		if k, ok := existing[rel]; ok && k.size == info.Size() && k.mtime == info.ModTime().Unix() {
+			return nil
+		}
+		sha, err := hashFile(p)
+		if err != nil {
+			return nil
+		}
+		taken := TakenAt(p, kind, info.ModTime())
+		_, err = s.DB.Exec(`INSERT INTO photos(user_id,path,size,mtime,taken,kind,sha) VALUES(?,?,?,?,?,?,?)
+			ON CONFLICT(user_id,path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime,
+			taken=excluded.taken, kind=excluded.kind, sha=excluded.sha`,
+			uid, rel, info.Size(), info.ModTime().Unix(), taken.Unix(), kind, sha)
+		return err
+	})
+	for p, k := range existing {
+		if !seen[p] {
+			_, _ = s.DB.Exec(`DELETE FROM photos WHERE id=?`, k.id)
+			_ = os.Remove(s.cachePath(k.id, "thumb"))
+			_ = os.Remove(s.cachePath(k.id, "view"))
+		}
+	}
+	return err
+}
+
+func hashFile(p string) (string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// TakenAt reads the capture time from EXIF (images) or container metadata (videos),
+// falling back to the file's modification time.
+func TakenAt(p, kind string, fallback time.Time) time.Time {
+	if kind == "image" {
+		out, err := exec.Command("vipsheader", "-f", "exif-ifd2-DateTimeOriginal", p).Output()
+		if t, ok := ParseExifTime(string(out)); err == nil && ok {
+			return t
+		}
+	} else {
+		out, err := exec.Command("ffprobe", "-v", "quiet", "-show_entries", "format_tags=creation_time",
+			"-of", "default=nw=1:nk=1", p).Output()
+		if t, perr := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(out))); err == nil && perr == nil {
+			return t
+		}
+	}
+	return fallback
+}
+
+// ParseExifTime parses vipsheader output such as "2023:05:01 12:34:56 (2023:05:01 12:34:56, ASCII, 20 components)".
+func ParseExifTime(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if len(s) < 19 {
+		return time.Time{}, false
+	}
+	// EXIF has no timezone; treat as local time of the server (IST on this box).
+	t, err := time.ParseInLocation("2006:01:02 15:04:05", s[:19], time.Local)
+	if err != nil || t.Year() < 1990 {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+type Photo struct {
+	ID    int64  `json:"id"`
+	Path  string `json:"path"`
+	Taken int64  `json:"taken"`
+	Kind  string `json:"kind"`
+}
+
+// list returns the timeline newest first, one entry per unique file content.
+// Paging: ?before=<taken unix>&beforeId=<id>&limit=N
+func (s *Service) list(w http.ResponseWriter, r *http.Request) {
+	u := auth.FromContext(r.Context())
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	before, err := strconv.ParseInt(q.Get("before"), 10, 64)
+	if err != nil {
+		before = 1 << 62
+	}
+	beforeID, err := strconv.ParseInt(q.Get("beforeId"), 10, 64)
+	if err != nil {
+		beforeID = 1 << 62
+	}
+	rows, err := s.DB.Query(`SELECT id,path,taken,kind FROM photos
+		WHERE user_id=? AND id IN (SELECT MIN(id) FROM photos WHERE user_id=? GROUP BY sha)
+		AND (taken<? OR (taken=? AND id<?))
+		ORDER BY taken DESC, id DESC LIMIT ?`, u.ID, u.ID, before, before, beforeID, limit)
+	if err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	defer rows.Close()
+	out := []Photo{}
+	for rows.Next() {
+		var p Photo
+		_ = rows.Scan(&p.ID, &p.Path, &p.Taken, &p.Kind)
+		out = append(out, p)
+	}
+	var total int
+	_ = s.DB.QueryRow(`SELECT COUNT(DISTINCT sha) FROM photos WHERE user_id=?`, u.ID).Scan(&total)
+	httpx.JSON(w, 200, map[string]any{"photos": out, "total": total})
+}
+
+func (s *Service) lookup(w http.ResponseWriter, r *http.Request) (id int64, file, kind string, ok bool) {
+	u := auth.FromContext(r.Context())
+	id, _ = strconv.ParseInt(r.PathValue("id"), 10, 64)
+	var rel string
+	if err := s.DB.QueryRow(`SELECT path,kind FROM photos WHERE id=? AND user_id=?`, id, u.ID).Scan(&rel, &kind); err != nil {
+		httpx.Error(w, 404, "photo not found")
+		return 0, "", "", false
+	}
+	file, err := drive.SafeJoin(filepath.Join(drive.Home(s.Data, u.Name), "photos"), rel)
+	if err != nil {
+		httpx.Error(w, 400, err.Error())
+		return 0, "", "", false
+	}
+	return id, file, kind, true
+}
+
+func (s *Service) cachePath(id int64, variant string) string {
+	return filepath.Join(s.Data, "cache", "photos", fmt.Sprintf("%d-%s.jpg", id, variant))
+}
+
+func (s *Service) thumb(w http.ResponseWriter, r *http.Request) {
+	id, file, kind, ok := s.lookup(w, r)
+	if !ok {
+		return
+	}
+	out := s.cachePath(id, "thumb")
+	if err := s.render(file, out, kind, 400); err != nil {
+		httpx.Error(w, 500, "thumbnail failed")
+		return
+	}
+	w.Header().Set("Cache-Control", "private, max-age=2592000, immutable")
+	http.ServeFile(w, r, out)
+}
+
+func (s *Service) view(w http.ResponseWriter, r *http.Request) {
+	id, file, kind, ok := s.lookup(w, r)
+	if !ok {
+		return
+	}
+	if kind == "image" && needsPreview[strings.ToLower(filepath.Ext(file))] {
+		out := s.cachePath(id, "view")
+		if err := s.render(file, out, kind, 2048); err != nil {
+			httpx.Error(w, 500, "preview failed")
+			return
+		}
+		w.Header().Set("Cache-Control", "private, max-age=2592000, immutable")
+		http.ServeFile(w, r, out)
+		return
+	}
+	drive.ServeFile(w, r, file, true)
+}
+
+// render produces a JPEG of at most size px on the long edge, cached at out.
+func (s *Service) render(src, out, kind string, size int) error {
+	if _, err := os.Stat(out); err == nil {
+		return nil
+	}
+	s.thumbMu.Lock()
+	defer s.thumbMu.Unlock()
+	if _, err := os.Stat(out); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return err
+	}
+	tmp := out + ".tmp.jpg"
+	defer os.Remove(tmp)
+	var err error
+	if kind == "image" {
+		err = exec.Command("vipsthumbnail", src, "--size", fmt.Sprintf("%dx%d", size, size), "-o", tmp+"[Q=82,strip]").Run()
+	} else {
+		scale := fmt.Sprintf("scale='min(%d,iw)':-2", size)
+		err = exec.Command("ffmpeg", "-y", "-v", "error", "-ss", "1", "-i", src, "-frames:v", "1", "-vf", scale, tmp).Run()
+		if _, serr := os.Stat(tmp); err != nil || serr != nil { // clip shorter than 1s
+			err = exec.Command("ffmpeg", "-y", "-v", "error", "-i", src, "-frames:v", "1", "-vf", scale, tmp).Run()
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, out)
+}

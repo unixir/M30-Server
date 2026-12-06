@@ -1,0 +1,37 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", "Segoe UI Variable", "SF Pro Display", system-ui, -apple-system, sans-serif;
+  --color-ink: #07070d;
+}
+
+:root {
+  color-scheme: dark;
+  background: var(--color-ink);
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  @apply bg-ink text-zinc-100 antialiased font-sans min-h-dvh;
+}
+
+/* Glass surface used by every card */
+@utility glass {
+  @apply bg-white/[0.04] backdrop-blur-xl border border-white/[0.08] shadow-[0_8px_32px_rgba(0,0,0,0.35)];
+}
+
+@utility text-gradient {
+  @apply bg-gradient-to-r from-violet-400 via-fuchsia-300 to-cyan-300 bg-clip-text text-transparent;
+}
+
+/* Drifting colour blobs behind everything */
+@keyframes drift {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  33% { transform: translate(6vw, -4vh) scale(1.1); }
+  66% { transform: translate(-4vw, 5vh) scale(0.95); }
+}
+.blob { animation: drift 28s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .blob { animation: none; } }
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.08); border-radius: 999px; border: 3px solid transparent; background-clip: padding-box; }

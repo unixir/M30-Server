@@ -1,0 +1,143 @@
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+
+export type User = { id: number; name: string; admin: boolean }
+export type Entry = { name: string; dir: boolean; size: number; mtime: number; path?: string }
+export type Photo = { id: number; path: string; taken: number; kind: 'image' | 'video' }
+export type Movie = { path: string; name: string; size: number; mtime: number; stream: string }
+export type Torrent = {
+  id: number; name: string; status: 'queued' | 'downloading' | 'seeding' | 'paused' | 'done' | 'error'
+  error?: string; size: number; done: number; progress: number; speed: number; uploaded: number
+  peers: number; eta: number; added: number; lowSpace?: boolean
+}
+export type SystemInfo = {
+  hostname: string; uptime: number; load: [number, number, number]; cpus: number
+  memTotal: number; memAvail: number; diskTotal: number; diskFree: number; cpuTempC: number
+  battery: { present: boolean; capacity: number; status: string; tempC: number }
+}
+
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown; raw?: BodyInit } = {}): Promise<T> {
+  const res = await fetch(path, {
+    method: init.method ?? (init.body !== undefined || init.raw !== undefined ? 'POST' : 'GET'),
+    headers: init.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: init.raw ?? (init.body !== undefined ? JSON.stringify(init.body) : undefined),
+    credentials: 'same-origin',
+  })
+  if (res.status === 401 && !path.startsWith('/api/auth')) window.dispatchEvent(new Event('m30:unauthorized'))
+  if (!res.ok) {
+    const msg = await res.json().then((j) => j.error).catch(() => res.statusText)
+    throw new ApiError(res.status, msg || res.statusText)
+  }
+  if (res.status === 204 || res.status === 201 || res.status === 202) return undefined as T
+  return res.json()
+}
+
+/** Fetches `path` (null = skip) and re-fetches on reload() or every `pollMs`. */
+export function useApi<T>(path: string | null, pollMs?: number) {
+  const [data, setData] = useState<T>()
+  const [error, setError] = useState<string>()
+  const [loading, setLoading] = useState(!!path)
+  const load = useCallback(async () => {
+    if (!path) return
+    try {
+      setData(await api<T>(path))
+      setError(undefined)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setLoading(false)
+    }
+  }, [path])
+  useEffect(() => {
+    setLoading(!!path)
+    load()
+    if (!pollMs) return
+    const t = setInterval(load, pollMs)
+    return () => clearInterval(t)
+  }, [load, pollMs, path])
+  return { data, error, loading, reload: load, setData }
+}
+
+// ---------- formatting ----------
+export function bytes(n: number, digits = 1) {
+  if (!n) return '0 B'
+  const u = ['B', 'KB', 'MB', 'GB', 'TB']
+  const i = Math.min(u.length - 1, Math.floor(Math.log(n) / Math.log(1024)))
+  return `${(n / 1024 ** i).toFixed(i === 0 ? 0 : digits)} ${u[i]}`
+}
+export function duration(s: number) {
+  if (s < 0 || !isFinite(s)) return '∞'
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60)
+  if (d) return `${d}d ${h}h`
+  if (h) return `${h}h ${m}m`
+  if (m) return `${m}m`
+  return `${Math.floor(s)}s`
+}
+export const date = (unix: number) =>
+  new Date(unix * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+export const joinPath = (...p: string[]) => p.filter(Boolean).join('/').replace(/\/+/g, '/').replace(/^\//, '')
+export const fileUrl = (path: string, inline = false) =>
+  `/api/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`
+
+// ---------- uploads (chunked, resumable, global tray) ----------
+export type Upload = { id: number; name: string; size: number; sent: number; state: 'uploading' | 'done' | 'error'; error?: string }
+let uploads: Upload[] = []
+const listeners = new Set<() => void>()
+const emit = () => { uploads = [...uploads]; listeners.forEach((l) => l()) }
+let nextId = 1
+const CHUNK = 8 << 20
+
+export function useUploads() {
+  return useSyncExternalStore(
+    (l) => { listeners.add(l); return () => listeners.delete(l) },
+    () => uploads,
+  )
+}
+export function clearUploads() { uploads = uploads.filter((u) => u.state === 'uploading'); emit() }
+
+/** Uploads files into `dir` (relative to the user's home). Resolves when all are finished. */
+export async function uploadFiles(files: File[], dir: string, onDone?: () => void) {
+  const jobs = files.map((f) => {
+    const u: Upload = { id: nextId++, name: f.name, size: f.size, sent: 0, state: 'uploading' }
+    uploads.push(u)
+    return { f, u }
+  })
+  emit()
+  for (const { f, u } of jobs) {
+    const path = joinPath(dir, f.name)
+    let offset = 0
+    let retries = 0
+    try {
+      do {
+        const end = Math.min(f.size, offset + CHUNK)
+        const final = end >= f.size ? '&final=1' : ''
+        const res = await fetch(`/api/files/upload?path=${encodeURIComponent(path)}&offset=${offset}${final}`, {
+          method: 'PUT', body: f.slice(offset, end), credentials: 'same-origin',
+        }).catch(() => null)
+        if (res?.status === 409) { offset = (await res.json()).offset ?? 0; continue }
+        if (!res?.ok) {
+          if (++retries > 5) throw new Error(res ? (await res.json().catch(() => ({}))).error ?? res.statusText : 'network error')
+          await new Promise((r) => setTimeout(r, 1000 * retries))
+          continue
+        }
+        retries = 0
+        offset = end
+        u.sent = offset
+        emit()
+      } while (offset < f.size)
+      u.state = 'done'
+    } catch (e) {
+      u.state = 'error'
+      u.error = (e as Error).message
+    }
+    emit()
+  }
+  onDone?.()
+}

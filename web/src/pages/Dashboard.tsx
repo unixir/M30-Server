@@ -1,0 +1,109 @@
+import { motion } from 'motion/react'
+import { BatteryCharging, BatteryMedium, Cpu, Film, HardDrive, Image, Magnet, MemoryStick, Thermometer, Timer, Upload } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { useUser } from '../App'
+import { Card, cx, Progress } from '../components/ui'
+import { bytes, duration, useApi, type SystemInfo, type Torrent } from '../lib/api'
+
+function Ring({ value, children, warn }: { value: number; children: ReactNode; warn?: boolean }) {
+  const r = 42, c = 2 * Math.PI * r
+  return (
+    <div className="relative size-28">
+      <svg viewBox="0 0 100 100" className="size-full -rotate-90">
+        <circle cx="50" cy="50" r={r} className="fill-none stroke-white/10" strokeWidth="8" />
+        <motion.circle cx="50" cy="50" r={r} fill="none" strokeWidth="8" strokeLinecap="round"
+          stroke={warn ? '#fb7185' : 'url(#ringgrad)'} strokeDasharray={c}
+          initial={{ strokeDashoffset: c }} animate={{ strokeDashoffset: c * (1 - Math.min(1, value)) }} transition={{ duration: 1, ease: 'easeOut' }} />
+        <defs><linearGradient id="ringgrad"><stop offset="0" stopColor="#8b5cf6" /><stop offset="1" stopColor="#22d3ee" /></linearGradient></defs>
+      </svg>
+      <div className="absolute inset-0 grid place-items-center text-center">{children}</div>
+    </div>
+  )
+}
+
+function Stat({ icon, label, value, sub, warn, delay = 0 }: { icon: ReactNode; label: string; value: ReactNode; sub?: ReactNode; warn?: boolean; delay?: number }) {
+  return (
+    <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay }}>
+      <Card className="h-full p-5">
+        <div className="mb-3 flex items-center gap-2 text-sm text-zinc-400">
+          <span className={cx('rounded-xl p-1.5', warn ? 'bg-rose-500/20 text-rose-300' : 'bg-violet-500/15 text-violet-300')}>{icon}</span>{label}
+        </div>
+        <div className={cx('text-2xl font-semibold tracking-tight', warn && 'text-rose-300')}>{value}</div>
+        {sub && <div className="mt-1 text-xs text-zinc-500">{sub}</div>}
+      </Card>
+    </motion.div>
+  )
+}
+
+export default function Dashboard() {
+  const { user } = useUser()
+  const { data: s } = useApi<SystemInfo>('/api/system', 5000)
+  const { data: torrents } = useApi<Torrent[]>('/api/torrents', 3000)
+  const hour = new Date().getHours()
+  const greeting = hour < 5 ? 'Up late' : hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'
+  const used = s ? s.diskTotal - s.diskFree : 0
+  const hot = !!s && s.battery.tempC >= 45
+  const active = (torrents ?? []).filter((t) => t.status === 'downloading' || t.status === 'queued')
+
+  return (
+    <div>
+      <div className="mb-8">
+        <h1 className="text-3xl font-bold tracking-tight md:text-4xl">{greeting}, <span className="text-gradient">{user.name}</span></h1>
+        <p className="mt-1 text-sm text-zinc-400">{s ? <>Server <b className="text-zinc-300">{s.hostname}</b> has been up for {duration(s.uptime)}</> : 'Connecting to your server…'}</p>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-3">
+        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="lg:row-span-2">
+          <Card className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
+            <div className="flex items-center gap-2 self-start text-sm text-zinc-400"><HardDrive className="size-4 text-violet-300" />Storage</div>
+            <Ring value={s ? used / (s.diskTotal || 1) : 0} warn={!!s && s.diskFree < 5 * 2 ** 30}>
+              <div><div className="text-2xl font-bold">{s ? Math.round((used / (s.diskTotal || 1)) * 100) : '–'}%</div><div className="text-[10px] uppercase tracking-wider text-zinc-500">used</div></div>
+            </Ring>
+            <div className="text-sm text-zinc-300">{s ? <>{bytes(s.diskFree)} free of {bytes(s.diskTotal)}</> : '…'}</div>
+            <div className="mt-2 grid w-full grid-cols-3 gap-2">
+              {[{ to: '/drive?upload=1', icon: Upload, l: 'Upload' }, { to: '/photos', icon: Image, l: 'Photos' }, { to: '/torrents?add=1', icon: Magnet, l: 'Magnet' }].map((a) => (
+                <Link key={a.l} to={a.to} className="flex flex-col items-center gap-1 rounded-2xl bg-white/[0.05] py-3 text-xs text-zinc-300 transition hover:bg-white/10">
+                  <a.icon className="size-5 text-cyan-300" />{a.l}
+                </Link>
+              ))}
+            </div>
+          </Card>
+        </motion.div>
+
+        <div className="grid grid-cols-2 gap-4 lg:col-span-2 lg:grid-cols-4">
+          <Stat delay={0.05} icon={s?.battery.status === 'Charging' ? <BatteryCharging className="size-4" /> : <BatteryMedium className="size-4" />} label="Battery"
+            value={s?.battery.present ? `${s.battery.capacity}%` : '–'} sub={s?.battery.present ? s.battery.status : 'not reported'} />
+          <Stat delay={0.1} icon={<Thermometer className="size-4" />} label="Battery temp" warn={hot}
+            value={s?.battery.present ? `${s.battery.tempC.toFixed(1)}°C` : '–'} sub={hot ? 'Too hot! Check ventilation' : 'Healthy below 45°C'} />
+          <Stat delay={0.15} icon={<Cpu className="size-4" />} label="CPU load"
+            value={s ? s.load[0].toFixed(2) : '–'} sub={s ? `${s.cpus} cores · ${s.cpuTempC ? s.cpuTempC.toFixed(0) + '°C' : ''}` : ''} />
+          <Stat delay={0.2} icon={<MemoryStick className="size-4" />} label="Memory"
+            value={s ? bytes(s.memTotal - s.memAvail) : '–'} sub={s ? `of ${bytes(s.memTotal)}` : ''} />
+        </div>
+
+        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.25 }} className="lg:col-span-2">
+          <Card className="h-full p-5">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm text-zinc-400"><Magnet className="size-4 text-violet-300" />Downloads</div>
+              <Link to="/torrents" className="text-xs text-violet-300 hover:underline">View all</Link>
+            </div>
+            {active.length === 0 ? (
+              <div className="flex items-center gap-3 py-6 text-sm text-zinc-500"><Film className="size-5" />Nothing downloading. Paste a magnet link to start.</div>
+            ) : (
+              <div className="space-y-4">
+                {active.slice(0, 4).map((t) => (
+                  <div key={t.id}>
+                    <div className="mb-1.5 flex justify-between gap-4 text-sm"><span className="truncate">{t.name}</span><span className="shrink-0 text-zinc-400">{t.status === 'queued' ? 'Queued' : `${bytes(t.speed)}/s`}</span></div>
+                    <Progress value={t.progress} />
+                    <div className="mt-1 flex justify-between text-xs text-zinc-500"><span>{(t.progress * 100).toFixed(1)}%</span><span className="flex items-center gap-1"><Timer className="size-3" />{t.eta >= 0 ? duration(t.eta) : '—'}</span></div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </motion.div>
+      </div>
+    </div>
+  )
+}
