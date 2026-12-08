@@ -1,11 +1,28 @@
 #!/usr/bin/env bash
-# Build the arm64 image on the PC and load it on the phone over SSH (Debian chroot on port 22).
-#   PHONE=root@192.168.0.107 ./deploy/deploy.sh
+# Build on the PC and install on the phone over USB (adb, phone rooted, no network needed):
+#   ./deploy/deploy.sh
+# Needs: Node + npm, Go, adb. Restarts only m30cloud's supervisor; sshd and tailscaled keep running.
 set -euo pipefail
-PHONE=${PHONE:-root@192.168.0.107}
+export MSYS_NO_PATHCONV=1                       # Git Bash on Windows: don't rewrite /data/... paths
+[ -d "/c/Program Files/Go/bin" ] && PATH="$PATH:/c/Program Files/Go/bin"
 cd "$(dirname "$0")/.."
-docker buildx build --platform linux/arm64 -t m30cloud:latest --output type=docker,dest=- . | gzip -1 | \
-  ssh "$PHONE" 'gunzip | docker load'
-scp deploy/docker-compose.yml "$PHONE":/srv/compose/docker-compose.yml
-ssh "$PHONE" 'docker-compose -f /srv/compose/docker-compose.yml up -d && docker image prune -f'
-echo "Deployed. Open http://${PHONE#*@}:8080"
+OUT=$(mktemp -d)
+win() { cygpath -m "$1" 2>/dev/null || echo "$1"; }   # adb.exe wants Windows paths
+
+(cd web && npm ci --silent && npm run build)        # writes server/internal/webui/dist, embedded in the binary
+(cd server && go test ./... && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$(win "$OUT")/m30cloud" ./cmd/m30cloud)
+
+adb push "$(win "$OUT/m30cloud")" /data/local/tmp/m30cloud
+adb push "$(win deploy/phone/m30-start)" /data/local/tmp/m30-start
+adb push "$(win deploy/phone/m30-boot.sh)" /data/local/tmp/m30-boot.sh
+# Stop first: the running binary can't be overwritten ("Text file busy"). The supervisor is killed with it.
+adb shell 'su -c "
+  pkill -x m30-start; pkill -x m30cloud; sleep 3
+  B=/data/debian/usr/local/bin
+  cp /data/local/tmp/m30cloud \$B/m30cloud && cp /data/local/tmp/m30-start \$B/m30-start && chmod 755 \$B/m30cloud \$B/m30-start
+  cp /data/local/tmp/m30-boot.sh /data/adb/service.d/m30-boot.sh && chmod 755 /data/adb/service.d/m30-boot.sh
+  rm /data/local/tmp/m30cloud /data/local/tmp/m30-start /data/local/tmp/m30-boot.sh
+  chroot /data/debian /bin/bash -c /usr/local/bin/m30-start >> /data/srv/boot.log 2>&1 &"'
+rm -rf "$OUT"
+sleep 12
+adb shell 'su -c "netstat -tlnp | grep m30cloud"' && echo "Deployed. Reach it over Tailscale at http://<tailscale-ip>:8080"

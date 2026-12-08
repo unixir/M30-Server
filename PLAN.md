@@ -1,5 +1,9 @@
 # M30 Home Cloud — Plan
 
+> **Update 2026-12-08:** the Docker and custom-kernel parts of this plan were dropped. The app and Tailscale
+> now run directly in the Debian chroot on the stock kernel (userspace networking). Everything else here
+> (features, security, backups) still stands. For the current state read [PROGRESS.md](PROGRESS.md).
+
 Turn the Samsung Galaxy M30 (SM-M305F) into an always-on Linux server: a personal Drive, a photo backup target for your iPhone 13 and S24 Ultra, a movie server for VLC, and a torrent queue. Everything runs as a Docker-based Go + React web app, reachable securely from anywhere.
 
 > **Status (2026-12-06):** approved and in progress.

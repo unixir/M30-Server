@@ -1,8 +1,0 @@
-# Local test run on the PC: http://localhost:8080
-services:
-  m30cloud:
-    build: .
-    ports: ["8080:8080", "2121:2121", "30000-30009:30000-30009"]
-    environment:
-      M30_FTP_PASV_START: "30000"
-    volumes: ["./data:/data"]

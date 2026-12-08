@@ -27,5 +27,3 @@ Tailscale address of the phone: `100.x.y.z` (see the Tailscale admin console; th
 - Subtitles on the website, plus an optional subtitle link for VLC.
 - Expiring stream links (signed with a time limit).
 - Optional: on-demand audio conversion so MKV/AC3/DTS play in the browser.
-- Replace `deploy/deploy.sh` and remove the unused Docker files from the repo.
-- Update PROGRESS.md. It still describes the Docker and custom-kernel plan.

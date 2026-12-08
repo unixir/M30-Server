@@ -1,106 +1,115 @@
 # M30 Home Cloud: Progress and Handoff
 
-> Last updated: 2026-12-07. Read this together with [PLAN.md](PLAN.md), which has the approved design and the step table in §7.
-> **For Claude on the new PC:** this file replaces the old chat. The user approved PLAN.md, including fully wiping the phone and installing Linux. Work autonomously and stop only at the 👤 steps.
+> Last updated: 2026-12-08. Read this together with [PLAN.md](PLAN.md) (the approved design; its Docker and custom-kernel parts were dropped, see below).
+> **For Claude:** this file replaces earlier chats. Work autonomously and stop only at the 👤 steps.
 
 ## TL;DR: where we are right now
 
-- **The app is done and tested locally:** Go backend, React frontend, Docker.
-- **The phone is stuck.**
-  - Its bootloader is unlocked.
-  - A Magisk-patched stock boot image was flashed. The phone booted once, and `/sbin/su` existed.
-  - Then the Magisk app's "additional setup" rebooted it, and it now **hangs at the Samsung logo**.
-- **Recovery in progress:** flash the **stock boot image** with Odin. The file is `firmware/stock/stock_boot_AP.tar`, to be loaded in the AP slot.
-- **The blocker:** Windows shows the phone as `Unknown USB Device (Device Descriptor Request Failed)`, and Odin never sees a COM port.
-  - Earlier the same day, Odin worked on COM5, so the drivers are fine.
-  - The cause is a flaky USB-C cable or port, or the phone's USB stuck in Download mode after a hung Odin session (it froze at `SetupConnection`).
-  - The next things to try: force-restart the phone, restart the PC, try another port or cable, and check the phone's USB-C port.
+- **The app runs on the phone, without Docker.** Go server + React UI as one arm64 binary, in a Debian 12 chroot on the **stock kernel**. Deploy with `./deploy/deploy.sh`.
+- **Reachable only through Tailscale.** The app, FTP and sshd listen on `127.0.0.1`; a host firewall drops new inbound connections on Wi-Fi/mobile data. Tailscale runs in userspace-networking mode and hands tailnet traffic to localhost.
+- **The phone is rooted** (Magisk v25.2, stable) and every critical partition is backed up.
+- **Not yet confirmed: opening the web UI from another device over Tailscale.** The phone joined the tailnet as `m30`, but the S24 showed as offline when tested, so no device has reached the app that way yet. See "Next steps". If it truly fails, the planned fallback is Cloudflare (WARP / Zero Trust private network).
+- **Decisions made:** no Docker (the Go server is light enough), no custom kernel (it was only for Docker), no debloating (the phone is dedicated, an SD card of about 128 GB comes later), WebDAV backup apps are paid so uploads go through the web page.
 
-## The phone (facts found over ADB)
+## The phone (facts)
 
 | | |
 |---|---|
-| Model | Samsung Galaxy M30, **SM-M305F**, Exynos 7904, serial `320060fe4f89c56f` |
-| Firmware | **M305FDDU8CVK1**, region INS, Android 10 |
-| Kernel | 4.4.177. Lacks overlayfs, veth, bridge and full namespaces, so it needs a custom kernel for Docker |
-| Bootloader | **Unlocked** (`ro.boot.verifiedbootstate=orange`). Knox tripped. Data wiped twice |
-| Partitions | **No vbmeta partition.** `/` is on dm-0: system-as-root, but *not* legacy SAR for Magisk. FDE encryption, `/data` is f2fs |
-| Boot image | Header v0, page size 2048, gzip ramdisk (`init`, `fstab.exynos7904`), Samsung SEANDROID footer |
-| Buttons | **The volume rocker is very stiff.** Power still works. Use `adb reboot download` whenever ADB is up. Recovery → "Reboot to bootloader" also reaches Download mode |
-| USB | **Unreliable:** ADB dropped several times. Use a good cable and a rear motherboard port |
+| Model | Samsung Galaxy M30, **SM-M305F**, Exynos 7904, 8 GB RAM |
+| Firmware | M305FDDU8CVK1, region INS, Android 10 |
+| Kernel | 4.4.177, **stock**. Config saved in `kernel/m30.config`. No nftables; `CONFIG_TUN=y` but Android has no `/dev/net/tun` |
+| Bootloader | Unlocked, Knox tripped |
+| Root | **Magisk v25.2**, Ramdisk: Yes, Zygisk: No |
+| Partitions | `/dev/block/platform/13500000.dwmmc0/by-name/` with **uppercase** names (`BOOT`=mmcblk0p12, `EFS`=p3, `CPEFS`=p4, `m9kefs1-3`=p6-8, `PERSISTENT`=p17, ...). No `/dev/block/by-name/`, no vbmeta |
+| Storage | `/data` is f2fs, about 106 GB free. No microSD yet |
+| Buttons | The volume rocker is very stiff. Use `adb reboot download` / `adb reboot recovery` |
 
-## Done ✅ (PLAN.md §7 steps)
+## How it is laid out on the phone
 
-- **Step 0:** postmarketOS gate. There's no usable M30 port, so we chose the "wipe, root, Docker kernel, Debian chroot" route.
-- **Step 1:** repo scaffolded. Go and Node are installed on the old PC.
-- **Step 2:** stock firmware downloaded with **Bifrost** (samloader didn't work) into `firmware/SM-M305F_..._INS/`. The boot and recovery images were extracted to `firmware/ap/` (`boot.img.lz4`, `recovery.img.lz4`).
-- **Steps 10–11:** the app is built.
-  - Backend: `server/`, Go module `m30cloud`. Packages: auth, drive and WebDAV, photos, media (stream and posters), ftpd, torrent, sysinfo, webui.
-  - Frontend: `web/`, React 19, Vite 8, Tailwind 4.
-  - The `Dockerfile`, `deploy/docker-compose.yml` and `deploy/deploy.sh` exist.
-  - The phone boot scripts are in `deploy/phone/` (`m30-boot.sh`, `m30-start`, `setup-debian.sh`).
-  - Committed as `8a8aaf4`.
-- **Step 4 prep:**
-  - `kernel/docker.config` is the Docker config fragment. It enables OVERLAY_FS, VETH, BRIDGE, namespaces and cgroups, and disables ANDROID_PARANOID_NETWORK.
-  - `kernel/build.sh` exists.
-  - `kernel/m30.config` is the phone's running kernel config, saved from `/proc/config.gz`. **Not committed yet.**
-- **Step 5:** OEM unlock and bootloader unlock done (👤).
-- **Step 6, partially:**
-  - Magisk v31.1 patched the stock boot image on the phone with `boot_patch.sh` and `LEGACYSAR=false`, keeping encryption and dm-verity on.
-  - The result is at `firmware/root/boot.img`, sha256 `0127894a…3053b3`. The Odin package is `firmware/root/magisk_boot_AP.tar`.
-  - It flashed with Odin (PASS), then showed "Verification failed, reset". A factory reset fixed that (expected on Samsung).
-  - The Magisk app was reinstalled with `adb install`, and `/sbin/su` was present.
-  - `su -c id` was denied because the app wasn't set up yet. Then the app's **additional setup reboot hung the phone at the logo.** ⬅ we are here
+| What | Where |
+|---|---|
+| Debian chroot | `/data/debian` |
+| Server binary (web UI embedded) | `/data/debian/usr/local/bin/m30cloud` |
+| Boot script (Magisk `service.d`): wake lock, firewall, chroot mounts, DNS | `/data/adb/service.d/m30-boot.sh` |
+| Supervisor inside the chroot: sshd, tailscaled, m30cloud, restarted if they die | `/data/debian/usr/local/bin/m30-start` |
+| All server data (inside the chroot: `/srv/m30`) | `/data/srv/m30` |
+| Movies = also Drive → drive → Movies | `/data/srv/m30/users/<admin>/drive/Movies` (set by `M30_MOVIES` in `m30-start`) |
+| Logs | `/data/srv/m30cloud.log`, `tailscaled.log`, `boot.log` |
+
+All three scripts live in `deploy/phone/`. Ports: web + WebDAV `8080`, FTP `2121` (loopback only), torrent `42069` (firewalled from outside, so downloads work but with no incoming peers).
+
+## What the app does now
+
+- **Auth:** accounts, bcrypt, cookie sessions, login limiter (10 failures per IP per 15 min), Origin check.
+- **Drive, Photos, Torrents, Settings, system page:** as in PLAN.md. Photos can be uploaded from the web page (`photos/Uploads`).
+- **Torrents:** a finished torrent **stops at once (no seeding)**. If the folder holds a video it moves into Movies; otherwise it stays in `incoming/` and the row says so. A torrent that is *paused* when it finishes still needs Resume.
+- **Movies:** library from `M30_MOVIES`. **Short VLC links** `http://<ip>:8080/v/<8-char code>` (HMAC of the path; the long `/stream/<token>/...` links still work). Seek works, no transcoding.
+- **Subtitles:** `.srt`/`.vtt` next to a movie (or in its `Subs/` folder if it is alone in its folder) are found automatically, converted to WebVTT, and offered in the web player (English preferred, hearing-impaired last). "Upload subtitle file" adds one from the device.
+- **Not possible over a plain VLC stream link:** VLC ignores subtitle options in playlists, only takes local `sub-file` paths, and does not scan the server folder over HTTP (tested in desktop VLC). The user's plan is to put the `.srt` on the TV's own FTP server. Open idea: embed subtitles into the MKV with ffmpeg (copy only).
+
+## Done ✅
+
+- Rooted with Magisk 25.2; backups of every critical partition in `D:\Projects\m30\backup\m30backup\` (outside the repo, with `SHA256SUMS`; `BOOT.img` is the known-good rooted boot).
+- Debian 12 chroot, key-only SSH on loopback, apt packages: `openssh-server libvips-tools ffmpeg tailscale`. Survives reboots (tested twice).
+- Hardening: loopback binding, host firewall, sshd limits (3 tries, no password, no forwarding), phone joined to the tailnet.
+- App features above, with Go tests for the new torrent and subtitle logic.
+- Docker files removed from the repo. `deploy/deploy.sh` (build on PC, push over adb) tested end to end.
+- Docs: `TODO-AT-HOME.md` (the user's checklist), `docs/COPY-FILES-WITH-FILEZILLA.md` (copy files over USB with SFTP).
 
 ## Next steps, in order
 
-1. **Unbrick:**
-   1. Get Odin to see the phone in Download mode.
-   2. Flash `firmware/stock/stock_boot_AP.tar` in **AP** (this is the stock `boot.img.lz4`).
-   3. If "Verification failed" appears, tap Reset. There's no data to lose.
-   4. Fallback: flash the full stock `AP_*.tar.md5` from `firmware/SM-M305F_..._INS/`.
-2. **Find out why the Magisk setup hung**, once the phone is on ADB again. Check `/cache/magisk.log`, `/sys/fs/pstore/` and `/proc/last_kmsg` if they exist.
-   - Most likely fix: patch with the **Magisk app itself** (Install → Select and patch a file → stock `boot.img` pushed to `/sdcard/Download`) instead of `boot_patch.sh`, so its settings match what the app expects. Then it won't ask for "additional setup".
-   - If it asks anyway, decline and test whether `su` prompts still work.
-3. **Get root:** `adb shell su -c id` → `uid=0`. Grant "Shell" in the Magisk prompt (👤).
-4. **Kernel (Step 3/4):**
-   - 👤 The user downloads `SM-M205F_SWA_QQ_Opensource.zip` from opensource.samsung.com. The M205F (M20) shares the Exynos 7904. There's no M305F source listed for this region, and the M307F is a different SoC.
-   - Put it in `kernel/`. Update `build.sh` to start from `m30.config` + `docker.config` (instead of searching for an m30 defconfig).
-   - Cross-compile in Docker. Repack with `magiskboot`, replacing **only the kernel** and keeping the stock M30 DTB and ramdisk.
-   - Magisk-patch it. Once root works, flash it with `dd` from the phone, which needs no Odin. Then check Docker's `check-config.sh`, boot and Wi-Fi.
-5. **Debloat Android**, then the **Debian 12 arm64 chroot** (`deploy/phone/setup-debian.sh`), sshd with keys only, then `docker.io` + `docker-compose` v1, then the Magisk `service.d` boot script (`m30-boot.sh`).
-6. **Deploy the app:** build the arm64 image and ship it with `deploy/deploy.sh`.
-7. **Remote access:** 👤 sign in to the Tailscale container once.
-8. **End to end:**
-   - 👤 PhotoSync (iPhone 13) and FolderSync (S24 Ultra) → `http://<tailscale-ip>:8080/dav/photos/`.
-   - 👤 VLC on the TV → FTP server `ftp://<ip>:2121`.
-9. **README.md:** usage, deploy, and how to reflash stock.
+1. 👤 **At home:** connect the phone to the home Wi-Fi, then from the S24 (Tailscale **on**) open `http://<tailscale-ip>:8080`. This is the first real test of the tailnet path. If it fails, check `tailscaled.log` and the S24's status; the fallback is Cloudflare.
+2. 👤 Tailscale admin console → `m30` → **Disable key expiry**.
+3. 👤 Check the admin account on the server is the user's (it already existed at 14:04 on 2026-12-08; if the user did not create it, treat it as a security issue).
+4. Test: Drive upload and download, Movies short link in VLC, a full reboot with no help.
+5. **Expiring stream links** (signed with a time limit; the web player fetches a fresh one each time). Not built.
+6. Optional: on-demand audio conversion so MKV/AC3/DTS play in the browser; embedding subtitles into the video.
+7. 👤 SD card (about 128 GB): move `/data/srv/m30` onto it and update the paths in `m30-boot.sh` and `m30-start`.
+8. 👤 Keep an **off-PC copy of `EFS`, `CPEFS`, `m9kefs*`**. They hold the IMEI and modem calibration and cannot be recreated.
+9. Open question: FTP over the tailnet probably advertises `127.0.0.1` in passive mode. Untested.
+10. Possible later: a native photos app. The user's friend's iOS app talks only to Immich, so it needs either an Immich-compatible API subset in this server or a new provider in that app.
 
 ## Gotchas learned the hard way
 
-- **Git Bash rewrites `/data/...` paths** in adb arguments. Run `export MSYS_NO_PATHCONV=1` first.
-- **Odin:** 👤 the user downloads it, never Claude. Restart Odin between flashes; a reused session hung at `SetupConnection`. Run it as admin. Install the Samsung USB driver.
-- **Odin tar format:** `tar --format=ustar -cf X_AP.tar boot.img` (or `boot.img.lz4`).
-- **After any boot image change**, Samsung may demand a factory reset ("Verification failed"). That's expected.
-- **Samsung opensource site:** search by the bare model code. "SM-M305F" gave 0 results; "M20" found M205F.
-- **Docker Desktop on the old PC had broken sockets** and needed a reboot. The kernel build runs in Docker, so check that Docker works on the new PC first.
-- **Local test run of the app:**
-  ```
-  M30_DATA=./data/srv M30_ADDR=127.0.0.1:8080 M30_FTP_ADDR=127.0.0.1:2121 M30_SYSFS=nonexistent ./m30cloud.exe
-  ```
-  A throwaway test login is in `data/test-credentials.txt`, which is git-ignored.
+**Phone and Android**
+- **Magisk v26+ (31.1 tested) hangs this phone at the Samsung logo** after its "additional setup" reboot. **Magisk v25.2 works. Never update Magisk**, don't install Magisk modules.
+- The Magisk app can't patch a hand-made AP tar; give it a plain `boot.img`.
+- **Samsung KG/VaultKeeper lock** can block Odin flashes ("Only official released binaries..."). It cleared after Wi-Fi + automatic date/time. **Avoid factory resets.** Root exists now, so write images with `dd`, not Odin.
+- Odin keeps the last AP path; restart it between flashes and run it as admin. "Can't open the serial port" = a leftover Odin process. 👤 The user downloads Odin, never Claude.
+- USB is flaky: use a rear motherboard port. New PC = adb unauthorized until the prompt is accepted on the unlocked phone.
+- **Restore the rooted boot:** `dd if=/sdcard/BOOT.img of=/dev/block/platform/13500000.dwmmc0/by-name/BOOT` (from the backup). Or Odin with `magisk_out/magisk25_boot_AP.tar`. The downloaded stock firmware was deleted to save disk space; re-download with Bifrost (M305FDDU8CVK1, INS) if a full stock restore is ever needed.
 
-## Moving to the new PC: what git does NOT carry
+**The chroot (all found while setting up on 2026-12-08)**
+- Android leaks `TMPDIR=/data/local/tmp` into the chroot; dpkg post-install scripts then fail. Set `TMPDIR=/tmp`.
+- apt's sandbox user has no network on Android (only group 3003 does). `APT::Sandbox::User "root"` fixes it.
+- Android init leaves **umask 000**; sshd then refuses a world-writable `/run/sshd`. `m30-start` sets `umask 022`.
+- The mount helper must test the *last* argument (the mount target), not `$2`.
+- `pkill -f` matches its own shell and kills the command. Use `pkill -x name`.
+- Replacing `m30cloud` while it runs fails with "Text file busy". Stop it first (`deploy.sh` does).
+- Android's resolver isn't visible to glibc; `m30-boot.sh` writes `resolv.conf`.
+- Userspace Tailscale: outbound connections *from the phone* don't use the tailnet; inbound to the app does.
 
-These are git-ignored or untracked. Copy them manually with a USB drive or network share, or download them again:
+**The PC (Windows)**
+- In Git Bash, `MSYS_NO_PATHCONV=1` keeps `/data/...` paths intact for adb but also stops path translation for native tools. Convert paths with `cygpath -m` for `adb push` and `go build -o` (see `deploy.sh`).
+- `cd /d` and binary `>` redirects only work in cmd. PowerShell redirects write UTF-16 and corrupt files.
+- The Samsung opensource site: search the bare model code ("M20" finds the M205F). Not needed any more.
+- Go was missing on this PC; installed with `winget install GoLang.Go`.
 
-| Path | Size | What | If lost |
-|---|---|---|---|
-| `firmware/` | 7 GB | Stock firmware, `ap/` images, `root/` Magisk image + tar, `stock/` recovery tar | Download again with Bifrost (M305FDDU8CVK1 INS). **Copy at least `firmware/stock/` and `firmware/ap/`**: those are the unbrick files |
-| `tools/` | 14 MB | `Magisk-v31.1.apk` and the extracted `mgk/` binaries (magiskboot, boot_patch.sh) | Download Magisk v31.1 again from github.com/topjohnwu/Magisk |
-| `kernel/m30.config` | 145 KB | The phone's kernel config | **Commit it**: it can only be read off a running phone |
-| `data/` | 308 MB | Local test data only | Not needed |
+**Local test run of the app:**
+```
+M30_DATA=./data/srv M30_ADDR=127.0.0.1:8080 M30_FTP_ADDR=127.0.0.1:2121 M30_SYSFS=nonexistent ./m30cloud.exe
+```
+The test login is in `data/test-credentials.txt` (git-ignored, and it belongs to the local copy only).
 
-The repo has **no git remote** yet. Push it somewhere, such as a private GitHub repo, or copy the folder.
+## Files outside git
 
-**Needed on the new PC:** Go, Node.js, adb (platform-tools), Docker Desktop, Samsung USB driver, Odin (👤).
+| Path | What | If lost |
+|---|---|---|
+| `D:\Projects\m30\backup\` | Partition backups, **irreplaceable** EFS | Can't be recreated. Keep copies |
+| `D:\Projects\m30\magisk_out\magisk25_boot_AP.tar` | Working rooted boot for Odin | Re-patch the stock `boot.img` with the v25.2 app |
+| `tools/` | `Magisk-v25.2.apk` (in use), `Magisk-v31.1.apk` (don't use) | github.com/topjohnwu/Magisk/releases/tag/v25.2 |
+| `~/.ssh/id_ed25519_m30` | The only SSH key the phone accepts | Push a new public key to `/data/debian/root/.ssh/authorized_keys` over adb |
+
+The repo is **public** on GitHub (`origin`: unixir/M30-Server). Never commit credentials, keys, tailnet IPs, or anything from `data/`. Earlier commits already contain the phone's serial number and partition layout.
+
+**On this PC:** Go ✅, Node ✅, adb ✅, Samsung USB driver ✅, Odin ✅, Python ✅, Docker Desktop is installed but no longer needed.
