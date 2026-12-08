@@ -1,5 +1,6 @@
 // Package torrent runs an embedded BitTorrent client with a download queue.
-// Lifecycle: queued → downloading → seeding (until ratio or time limit) → moved into movies/ → done.
+// Lifecycle: queued → downloading → done. A finished torrent is dropped at once (no seeding); if its
+// folder holds a video it is moved into movies/, otherwise it stays in incoming/.
 package torrent
 
 import (
@@ -23,19 +24,18 @@ import (
 	"golang.org/x/time/rate"
 
 	"m30cloud/internal/httpx"
+	"m30cloud/internal/media"
 )
 
 type Config struct {
-	Incoming    string  // download dir
-	Movies      string  // final dir
-	MaxActive   int     // concurrent downloads
-	SeedRatio   float64 // stop seeding at this upload/size ratio…
-	SeedMinutes int     // …or after this long, whichever first
-	MinFreeGB   float64 // pause downloads below this free space
-	DownKBps    int     // 0 = unlimited
-	UpKBps      int
-	ListenPort  int
-	FreeBytes   func(dir string) (uint64, error)
+	Incoming   string  // download dir
+	Movies     string  // final dir
+	MaxActive  int     // concurrent downloads
+	MinFreeGB  float64 // pause downloads below this free space
+	DownKBps   int     // 0 = unlimited
+	UpKBps     int
+	ListenPort int
+	FreeBytes  func(dir string) (uint64, error)
 }
 
 type Manager struct {
@@ -59,7 +59,7 @@ func (m *Manager) Start() error {
 	c := at.NewDefaultClientConfig()
 	c.DataDir = m.Cfg.Incoming
 	c.ListenPort = m.Cfg.ListenPort
-	c.Seed = true
+	c.Seed = false
 	if m.Cfg.DownKBps > 0 {
 		c.DownloadRateLimiter = rate.NewLimiter(rate.Limit(m.Cfg.DownKBps*1024), 1<<20)
 	}
@@ -329,27 +329,41 @@ func (m *Manager) tick() {
 			m.speed[x.id] = max(0, done-m.prev[x.id])
 			m.prev[x.id] = done
 			if t.BytesMissing() == 0 {
-				_, _ = m.DB.Exec(`UPDATE torrents SET status='seeding', completed=? WHERE id=?`, now.Unix(), x.id)
-			}
-		case "seeding":
-			if t == nil {
-				continue
-			}
-			m.speed[x.id] = 0
-			st := t.Stats()
-			ratio := float64(st.BytesWrittenData.Int64()) / float64(max(1, t.Length()))
-			if ratio >= m.Cfg.SeedRatio || now.Sub(time.Unix(x.completed, 0)) >= time.Duration(m.Cfg.SeedMinutes)*time.Minute {
-				name := t.Info().BestName()
-				m.dropLocked(x.id)
-				if err := moveInto(filepath.Join(m.Cfg.Incoming, name), m.Cfg.Movies); err != nil {
-					log.Printf("torrent: move %s: %v", name, err)
-					_, _ = m.DB.Exec(`UPDATE torrents SET status='error', error=? WHERE id=?`, "move failed: "+err.Error(), x.id)
-					continue
-				}
-				_, _ = m.DB.Exec(`UPDATE torrents SET status='done' WHERE id=?`, x.id)
+				m.finishLocked(x.id, t, now)
 			}
 		}
 	}
+}
+
+// finishLocked stops a completed torrent (no seeding) and files it: into movies/ if the download holds
+// a video, otherwise it stays in incoming/ and the row says so.
+func (m *Manager) finishLocked(id int64, t *at.Torrent, now time.Time) {
+	name := t.Info().BestName()
+	m.dropLocked(id)
+	src := filepath.Join(m.Cfg.Incoming, name)
+	note := "no video found; left in incoming/"
+	if hasVideo(src) {
+		if err := moveInto(src, m.Cfg.Movies); err != nil {
+			log.Printf("torrent: move %s: %v", name, err)
+			_, _ = m.DB.Exec(`UPDATE torrents SET status='error', error=? WHERE id=?`, "move failed: "+err.Error(), id)
+			return
+		}
+		note = ""
+	}
+	_, _ = m.DB.Exec(`UPDATE torrents SET status='done', completed=?, error=? WHERE id=?`, now.Unix(), note, id)
+}
+
+// hasVideo reports whether path is a video file or a folder containing one.
+func hasVideo(path string) bool {
+	found := false
+	_ = filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && media.IsVideo(d.Name()) {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
 }
 
 func (m *Manager) startLocked(id int64, src []byte) error {

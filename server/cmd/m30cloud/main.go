@@ -50,7 +50,7 @@ func envFloat(key string, def float64) float64 {
 
 func main() {
 	data := env("M30_DATA", "/data")
-	movies := filepath.Join(data, "movies")
+	movies := env("M30_MOVIES", filepath.Join(data, "movies")) // inside a user's drive/ to browse it in Drive
 	for _, d := range []string{data, movies, filepath.Join(data, "cache")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			log.Fatal(err)
@@ -74,15 +74,13 @@ func main() {
 	}}
 	md := &media.Service{Root: movies, Cache: filepath.Join(data, "cache", "posters"), Secret: streamKey}
 	tm := &torrent.Manager{DB: db, Cfg: torrent.Config{
-		Incoming:    filepath.Join(movies, "incoming"),
-		Movies:      movies,
-		MaxActive:   envInt("M30_MAX_ACTIVE_TORRENTS", 2),
-		SeedRatio:   envFloat("M30_SEED_RATIO", 1.0),
-		SeedMinutes: envInt("M30_SEED_MINUTES", 30),
-		MinFreeGB:   envFloat("M30_MIN_FREE_GB", 5),
-		DownKBps:    envInt("M30_DOWN_KBPS", 0),
-		UpKBps:      envInt("M30_UP_KBPS", 0),
-		ListenPort:  envInt("M30_TORRENT_PORT", 42069),
+		Incoming:   filepath.Join(movies, "incoming"),
+		Movies:     movies,
+		MaxActive:  envInt("M30_MAX_ACTIVE_TORRENTS", 2),
+		MinFreeGB:  envFloat("M30_MIN_FREE_GB", 5),
+		DownKBps:   envInt("M30_DOWN_KBPS", 0),
+		UpKBps:     envInt("M30_UP_KBPS", 0),
+		ListenPort: envInt("M30_TORRENT_PORT", 42069),
 		FreeBytes: func(d string) (uint64, error) {
 			_, free, err := sysinfo.Disk(d)
 			return free, err

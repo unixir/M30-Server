@@ -1,6 +1,6 @@
 import { motion } from 'motion/react'
-import { Clapperboard, Copy, Film, Play, Trash2, Tv } from 'lucide-react'
-import { useState } from 'react'
+import { Captions, Clapperboard, Copy, Film, Play, Trash2, Tv } from 'lucide-react'
+import { useRef, useState } from 'react'
 import { useUser } from '../App'
 import { Button, Card, copy, Empty, IconButton, Modal, PageHeader, Spinner, toast } from '../components/ui'
 import { api, bytes, date, useApi, type Movie } from '../lib/api'
@@ -9,6 +9,17 @@ export default function Movies() {
   const { user } = useUser()
   const { data, loading, reload } = useApi<Movie[]>('/api/movies')
   const [playing, setPlaying] = useState<Movie>()
+  const subInput = useRef<HTMLInputElement>(null)
+  const addSubs = async (m: Movie, files: FileList | null) => {
+    if (!files?.length) return
+    try {
+      for (const f of files) await api(`/api/movies/subtitle?path=${encodeURIComponent(m.path)}&name=${encodeURIComponent(f.name)}`, { method: 'PUT', raw: f })
+      const fresh = (await api<Movie[]>('/api/movies')).find((x) => x.path === m.path)
+      if (fresh) setPlaying(fresh)
+      reload()
+      toast('Subtitles added')
+    } catch (e) { toast((e as Error).message, 'err') }
+  }
   const ftp = `ftp://${location.hostname}:2121`
 
   return (
@@ -46,7 +57,7 @@ export default function Movies() {
                     <div className="line-clamp-2 text-sm font-medium leading-snug" title={m.path}>{m.name}</div>
                     <div className="text-xs text-zinc-500">{bytes(m.size)} · {date(m.mtime)}</div>
                   </div>
-                  <IconButton label="Copy VLC link" onClick={() => copy(location.origin + m.stream, 'VLC link copied')}><Copy className="size-4" /></IconButton>
+                  <IconButton label="Copy VLC link" onClick={() => copy(location.origin + m.short, 'VLC link copied')}><Copy className="size-4" /></IconButton>
                   {user.admin && (
                     <IconButton label="Delete movie" className="hover:text-rose-300" onClick={async () => {
                       if (!confirm(`Delete “${m.name}” from the server? This cannot be undone.`)) return
@@ -63,9 +74,26 @@ export default function Movies() {
       <Modal open={!!playing} onClose={() => setPlaying(undefined)} title={playing?.name} wide>
         {playing && (
           <div className="space-y-3">
-            <video src={playing.stream} controls autoPlay className="aspect-video w-full rounded-2xl bg-black" />
+            {/* key: remount when the track list changes, so a newly added subtitle shows up */}
+            <video key={playing.path + playing.subs.length} src={playing.stream} controls autoPlay playsInline className="aspect-video w-full rounded-2xl bg-black">
+              {playing.subs.map((t) => <track key={t.url} kind="subtitles" label={t.label} src={t.url} default={t.default} />)}
+            </video>
+            <p className="text-xs text-zinc-500">{playing.subs.length ? `${playing.subs.length} subtitle track${playing.subs.length > 1 ? 's' : ''} found: use the CC / ⋮ menu on the player to switch.` : 'No subtitles found for this movie.'}</p>
             <p className="text-xs text-zinc-500">Browsers can't play every format (MKV, AC3, DTS). If it doesn't play, copy the VLC link and open it in VLC → “Open network stream”.</p>
-            <Button icon={<Copy className="size-4" />} onClick={() => copy(location.origin + playing.stream, 'VLC link copied')}>Copy VLC link</Button>
+            <div className="rounded-2xl border border-white/10 bg-white/5 p-3 text-sm">
+              <div className="mb-1 text-zinc-400">Type on the TV (VLC → Open network stream):</div>
+              <div className="font-mono text-base text-violet-200 select-all break-all">{location.origin + playing.short}</div>
+              <div className="text-xs text-zinc-500">VLC can't pick up subtitles from a stream link: add them in VLC (Subtitle menu) or play it here in the browser.</div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button icon={<Copy className="size-4" />} onClick={() => copy(location.origin + playing.short, 'VLC link copied')}>Copy VLC link</Button>
+              {user.admin && (
+                <>
+                  <input ref={subInput} type="file" accept=".srt,.vtt" multiple hidden onChange={(e) => { addSubs(playing, e.target.files); e.target.value = '' }} />
+                  <Button icon={<Captions className="size-4" />} onClick={() => subInput.current?.click()}>Upload subtitle file</Button>
+                </>
+              )}
+            </div>
           </div>
         )}
       </Modal>

@@ -3,7 +3,8 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 export type User = { id: number; name: string; admin: boolean }
 export type Entry = { name: string; dir: boolean; size: number; mtime: number; path?: string }
 export type Photo = { id: number; path: string; taken: number; kind: 'image' | 'video' }
-export type Movie = { path: string; name: string; size: number; mtime: number; stream: string }
+export type Sub = { label: string; url: string; default?: boolean }
+export type Movie = { path: string; name: string; size: number; mtime: number; stream: string; subs: Sub[]; short: string }
 export type Torrent = {
   id: number; name: string; status: 'queued' | 'downloading' | 'seeding' | 'paused' | 'done' | 'error'
   error?: string; size: number; done: number; progress: number; speed: number; uploaded: number

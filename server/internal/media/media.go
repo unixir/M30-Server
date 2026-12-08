@@ -23,6 +23,9 @@ import (
 var videoExt = map[string]bool{".mkv": true, ".mp4": true, ".avi": true, ".mov": true, ".m4v": true,
 	".webm": true, ".ts": true, ".wmv": true, ".flv": true, ".mpg": true, ".mpeg": true}
 
+// IsVideo reports whether a file name looks like a playable video.
+func IsVideo(name string) bool { return videoExt[strings.ToLower(filepath.Ext(name))] }
+
 type Service struct {
 	Root   string // movies folder
 	Cache  string // poster cache folder
@@ -36,6 +39,9 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("POST /api/movies/delete", req(http.HandlerFunc(s.delete)))
 	// No session: VLC can't send cookies. The HMAC token in the URL is the credential.
 	mux.HandleFunc("GET /stream/{token}/{path...}", s.stream)
+	mux.HandleFunc("GET /subtitle/{token}/{path...}", s.subtitle)
+	mux.HandleFunc("GET /v/{code}", s.short)
+	mux.Handle("PUT /api/movies/subtitle", req(http.HandlerFunc(s.addSub)))
 }
 
 // Token is an unguessable per-file credential, so a stream link only ever opens that one file.
@@ -46,45 +52,33 @@ func (s *Service) Token(rel string) string {
 }
 
 type Movie struct {
-	Path   string `json:"path"`
-	Name   string `json:"name"`
-	Size   int64  `json:"size"`
-	Mtime  int64  `json:"mtime"`
-	Stream string `json:"stream"` // path part of the VLC URL; client prefixes its own origin
+	Path     string `json:"path"`
+	Name     string `json:"name"`
+	Size     int64  `json:"size"`
+	Mtime    int64  `json:"mtime"`
+	Stream   string `json:"stream"` // path part of the VLC URL; client prefixes its own origin
+	Subs     []Sub  `json:"subs"`
+	Short    string `json:"short"`    // /v/<code>: short link to the movie
 }
 
 func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 	out := []Movie{}
-	_ = filepath.WalkDir(s.Root, func(p string, de fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if de.IsDir() && (de.Name() == "incoming" || strings.HasPrefix(de.Name(), ".")) && p != s.Root {
-			return filepath.SkipDir
-		}
-		if de.IsDir() || !videoExt[strings.ToLower(filepath.Ext(de.Name()))] {
-			return nil
-		}
-		// Skip samples that ship inside torrent folders.
-		if strings.Contains(strings.ToLower(de.Name()), "sample") {
-			return nil
-		}
+	s.eachMovie(func(p, rel string, de fs.DirEntry) {
 		info, err := de.Info()
 		if err != nil {
-			return nil
+			return
 		}
-		rel, _ := filepath.Rel(s.Root, p)
-		rel = filepath.ToSlash(rel)
 		name := prettyName(de.Name())
 		// Torrent releases put "x.mkv" inside "The.Movie.2019.1080p/": the folder has the real title.
 		if dir := filepath.Dir(p); filepath.Dir(dir) == filepath.Clean(s.Root) {
 			name = prettyName(filepath.Base(dir) + ".dir") // fake extension: prettyName strips one, and "1080p" must not be it
 		}
+		code := s.Code(rel)
 		out = append(out, Movie{
 			Path: rel, Name: name, Size: info.Size(), Mtime: info.ModTime().Unix(),
-			Stream: "/stream/" + s.Token(rel) + "/" + escapePath(rel),
+			Stream: "/stream/" + s.Token(rel) + "/" + escapePath(rel), Subs: s.subsFor(p),
+			Short: "/v/" + code,
 		})
-		return nil
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].Mtime > out[j].Mtime })
 	httpx.JSON(w, 200, out)

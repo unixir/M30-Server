@@ -13,7 +13,8 @@ sh /data/adb/service.d/m30-boot.sh &   # mounts now (it waits for boot_completed
 sleep 25
 chroot $D /bin/bash -s <<'IN'
 set -e
-export DEBIAN_FRONTEND=noninteractive PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export DEBIAN_FRONTEND=noninteractive PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TMPDIR=/tmp  # Android leaks TMPDIR=/data/local/tmp
+echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/01android-root  # _apt has no network (gid 3003) on Android
 apt-get update
 apt-get install -y --no-install-recommends openssh-server docker.io docker-compose iptables ca-certificates curl procps ufw
 # The kernel has no nftables; Docker must use legacy iptables.

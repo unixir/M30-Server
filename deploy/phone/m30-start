@@ -1,14 +1,17 @@
 #!/bin/bash
-# Runs inside the Debian chroot at boot: sshd, dockerd, then the compose stack. Restarts what dies.
+# Runs inside the Debian chroot at boot: sshd, tailscaled, m30cloud. Restarts what dies. No Docker.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-mkdir -p /run/sshd
-/usr/sbin/sshd
+umask 022  # Android init leaves umask 000; sshd rejects a world-writable /run/sshd
+mkdir -p /run/sshd /run/tailscale /srv/m30 /srv/tailscale
+# Loopback only: the sole way in is Tailscale (userspace mode hands tailnet traffic to localhost).
+export M30_ADDR=127.0.0.1:8080 M30_FTP_ADDR=127.0.0.1:2121
+export M30_MOVIES=/srv/m30/users/unixir/drive/Movies  # inside the Drive so it can be browsed there
+export M30_DATA=/srv/m30 TZ=Asia/Kolkata M30_MAX_ACTIVE_TORRENTS=2 M30_MIN_FREE_GB=5
 while true; do
-  if ! pgrep -x dockerd >/dev/null; then
-    dockerd --data-root /srv/docker >> /srv/dockerd.log 2>&1 &
-    for i in $(seq 30); do docker info >/dev/null 2>&1 && break; sleep 2; done
-    docker-compose -f /srv/compose/docker-compose.yml up -d
-  fi
   pgrep -x sshd >/dev/null || /usr/sbin/sshd
+  # Userspace networking: Android has no /dev/net/tun, and inbound tailnet traffic still reaches localhost.
+  pgrep -x tailscaled >/dev/null || tailscaled --tun=userspace-networking --state=/srv/tailscale/tailscaled.state \
+    --socket=/run/tailscale/tailscaled.sock >> /srv/tailscaled.log 2>&1 &
+  pgrep -x m30cloud >/dev/null || /usr/local/bin/m30cloud >> /srv/m30cloud.log 2>&1 &
   sleep 30
 done
