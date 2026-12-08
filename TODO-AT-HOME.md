@@ -23,7 +23,6 @@ Tailscale address of the phone: `100.x.y.z` (see the Tailscale admin console; th
 - [ ] Copy `backup/m30backup` (EFS, CPEFS, m9kefs*) somewhere off this PC. It holds the IMEI and modem calibration and can't be recreated.
 - [ ] Check whether the phone's charge level can be capped. Running plugged in 24/7 can swell the battery over time (not checked yet).
 
-## Open items for Claude
-- Subtitles on the website, plus an optional subtitle link for VLC.
+## Open items for Claude (details in PROGRESS.md)
 - Expiring stream links (signed with a time limit).
 - Optional: on-demand audio conversion so MKV/AC3/DTS play in the browser.
