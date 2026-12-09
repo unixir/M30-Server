@@ -46,7 +46,7 @@ func (s *Service) readMap(name string) map[string]any {
 }
 
 func (s *Service) get(w http.ResponseWriter, _ *http.Request) {
-	httpx.JSON(w, 200, map[string]any{"config": s.readMap("config.json"), "status": s.readMap("status.json")})
+	httpx.JSON(w, 200, map[string]any{"config": s.readMap("config.json"), "status": s.readMap("status.json"), "usage": s.readMap("usage.json")})
 }
 
 type settings struct {

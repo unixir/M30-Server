@@ -59,6 +59,7 @@ function JobsList() {
 
 type JH = {
   config: { intervalHours?: number; minMatch?: number; paused?: boolean; excludeContract?: boolean; titles?: string[]; locations?: string[] }
+  usage?: Record<string, { calls: number; input: number; output: number; sonnetCalls: number }>
   status: { running?: boolean; lastRun?: string; nextRun?: string; lastSummary?: string; lastError?: string }
 }
 
@@ -82,12 +83,16 @@ function SettingsCard() {
     } catch (err) { toast((err as Error).message, 'err') }
   }
   const st = data.status
+  const days = Object.entries(data.usage ?? {}).sort().slice(-7)
+  const sum = (k: 'calls' | 'input' | 'output') => days.reduce((a, [, d]) => a + d[k], 0)
+  const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
   return (
     <Card className="p-6"><h2 className="mb-4 flex items-center gap-2 font-semibold"><span className="rounded-xl bg-violet-500/15 p-1.5 text-violet-300"><Briefcase className="size-4" /></span>Settings</h2>
       <div className="mb-4 space-y-1 rounded-2xl bg-white/[0.04] p-3 text-sm text-zinc-400">
         <div>{st.running ? <b className="text-emerald-300">Searching now…</b> : <>Last search: <b className="text-zinc-200">{when(st.lastRun)}</b> · next: <b className="text-zinc-200">{f.paused ? 'paused' : when(st.nextRun)}</b></>}</div>
         {st.lastSummary && <div>{st.lastSummary}</div>}
         {st.lastError && <div className="text-rose-300">Last problem: {st.lastError}</div>}
+        <div>Claude use, last {days.length || 0} day(s): <b className="text-zinc-200">{sum('calls')}</b> calls · read <b className="text-zinc-200">{k(sum('input'))}</b> tokens · wrote <b className="text-zinc-200">{k(sum('output'))}</b>{days.length > 0 && <> · today {k(days[days.length - 1][1].input + days[days.length - 1][1].output)}</>}</div>
       </div>
       <form onSubmit={save} className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
