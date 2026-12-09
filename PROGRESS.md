@@ -1,6 +1,6 @@
 # M30 Home Cloud: Progress and Handoff
 
-> Last updated: 2026-12-08. Read this together with [PLAN.md](PLAN.md) (the approved design; its Docker and custom-kernel parts were dropped, see below).
+> Last updated: 2026-12-09. Read this together with [PLAN.md](PLAN.md) (the approved design; its Docker and custom-kernel parts were dropped, see below).
 > **For Claude:** this file replaces earlier chats. Work autonomously and stop only at the 👤 steps.
 
 ## TL;DR: where we are right now
@@ -47,6 +47,16 @@ All three scripts live in `deploy/phone/`. Ports: web + WebDAV `8080`, FTP `2121
 - **Subtitles:** `.srt`/`.vtt` next to a movie (or in its `Subs/` folder if it is alone in its folder) are found automatically, converted to WebVTT, and offered in the web player (English preferred, hearing-impaired last). "Upload subtitle file" adds one from the device.
 - **Not possible over a plain VLC stream link:** VLC ignores subtitle options in playlists, only takes local `sub-file` paths, and does not scan the server folder over HTTP (tested in desktop VLC). The user's plan is to put the `.srt` on the TV's own FTP server. Open idea: embed subtitles into the MKV with ffmpeg (copy only).
 
+## Access control, guests, resume (added 2026-12-09, deployed, survived a reboot)
+
+- **Grants:** SQLite `grants(user_id, path, write)` over the **movie library** (Drive/Photos stay per-user homes). Admin sees everything; **every non-admin user now needs a grant to see any movie** (existing non-admin accounts lose movie access until the admin ticks folders: Settings → Family accounts → folder icon). Ticking a folder grants everything below it; "can delete / add subtitles" = write.
+- **Same check on all four paths** (`internal/access`): web API (list, poster, link, delete, subtitles, progress), `/stream` and `/v` links (checked at play time, so revoking a grant or deleting the user kills links already handed out), **WebDAV** `/dav/movies/` (new, read-only, granted folders only) and **FTP** (each user's root shows only their folders; parents of a granted folder are visible but filtered).
+- **Links:** `/stream/<uid>.<expiry>.<hmac>/...` signed per user and file, valid 7 days (`media.LinkTTL`). Short `/v/<8 chars>` links are random codes in a `links` table (user, movie, expiry), made by `POST /api/movies/link` when "Copy VLC link" is clicked. The old unsigned-per-file tokens and deterministic short codes are **gone**, so old copied links stop working.
+- **Guest role:** `users.guest`. Read-only, no Drive/Photos/torrents/system info/WebDAV home (`auth.NoGuest`), only `/dav/movies/` plus the movies granted. Settings → "Create guest" (same name/password fields as Add account).
+- **Resume:** `progress(user_id, path, pos, dur, updated)`. The web player saves about every 10 s and on pause/close, offers "Resume from hh:mm:ss", and the Movies page has a "Continue watching" row. Stream/short links estimate the position when the connection ends: `(Range start + bytes sent) / file size × ffprobe duration`. The web player's own stream URL has `?noresume=1` so the exact value is not overwritten. Under 10 s is ignored, past 95% is treated as finished and forgotten. FTP: none (VLC does it locally).
+- **Known limits:** estimate is saved at connection close and includes VLC's read-ahead buffer; a grant on a single movie *file* does not cover its `.srt` in another folder (grant the folder); read-write only affects the web API (delete, add subtitles), FTP/WebDAV stay read-only.
+- **Not done / needs the user:** throughput test (LAN vs Tailscale) and the FTP curl check from the PC, because the PC is not on the tailnet and the LAN firewall is closed by design. Odyssey is HEVC Main 10 4K at 6.5 Mbps: the lag is almost certainly the TV's decoder, not the network; try a 1080p copy.
+
 ## Done ✅
 
 - Rooted with Magisk 25.2; backups of every critical partition in `D:\Projects\m30\backup\m30backup\` (outside the repo, with `SHA256SUMS`; `BOOT.img` is the known-good rooted boot).
@@ -62,7 +72,7 @@ All three scripts live in `deploy/phone/`. Ports: web + WebDAV `8080`, FTP `2121
 2. 👤 Tailscale admin console → `m30` → **Disable key expiry**.
 3. 👤 Check the admin account on the server is the user's (it already existed at 14:04 on 2026-12-08; if the user did not create it, treat it as a security issue).
 4. Test: Drive upload and download, Movies short link in VLC, a full reboot with no help.
-5. **Expiring stream links** (signed with a time limit; the web player fetches a fresh one each time). Not built.
+5. ~~Expiring stream links~~ built, see "Access control" above.
 6. Optional: on-demand audio conversion so MKV/AC3/DTS play in the browser; embedding subtitles into the video.
 7. 👤 SD card (about 128 GB): move `/data/srv/m30` onto it and update the paths in `m30-boot.sh` and `m30-start`.
 8. 👤 Keep an **off-PC copy of `EFS`, `CPEFS`, `m9kefs*`**. They hold the IMEI and modem calibration and cannot be recreated.
