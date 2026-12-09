@@ -25,6 +25,15 @@ CREATE TABLE IF NOT EXISTS torrents (
   id INTEGER PRIMARY KEY, infohash TEXT NOT NULL UNIQUE, name TEXT NOT NULL, source BLOB NOT NULL,
   status TEXT NOT NULL, added INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0,
   error TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS grants (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  path TEXT NOT NULL, write INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, path));
+CREATE TABLE IF NOT EXISTS progress (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  path TEXT NOT NULL, pos REAL NOT NULL, dur REAL NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(user_id, path));
+CREATE TABLE IF NOT EXISTS links (
+  code TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  path TEXT NOT NULL, exp INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `
 
@@ -37,6 +46,8 @@ func Open(path string) (*sql.DB, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
 	}
+	// Databases made before guest accounts lack the column; the error when it already exists is expected.
+	_, _ = db.Exec(`ALTER TABLE users ADD COLUMN guest INTEGER NOT NULL DEFAULT 0`)
 	return db, nil
 }
 

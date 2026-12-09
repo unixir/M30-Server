@@ -1,23 +1,29 @@
 package media
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
+	"crypto/rand"
 	"encoding/base32"
 	"io/fs"
 	"net/http"
 	"path/filepath"
 	"strings"
-
-	"m30cloud/internal/drive"
+	"time"
 )
 
-// Code is an 8-character link id, short enough to type on a TV remote. Like Token it is an HMAC of the
-// path, so it can't be guessed; the server is only reachable over the tailnet, which makes 40 bits plenty.
-func (s *Service) Code(rel string) string {
-	m := hmac.New(sha256.New, s.Secret)
-	m.Write([]byte("code:" + rel))
-	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(m.Sum(nil))[:8])
+// newCode is a random 8-character id, short enough to type on a TV remote. It is a database row (user, movie,
+// expiry), not a signature, so it can be revoked and always acts with its owner's permissions.
+func newCode() string {
+	b := make([]byte, 5)
+	_, _ = rand.Read(b)
+	return strings.ToLower(base32.StdEncoding.EncodeToString(b)) // 5 bytes = exactly 8 base32 chars
+}
+
+// shortLink stores a new short link for u and returns its code.
+func (s *Service) shortLink(uid int64, rel string, exp time.Time) (string, error) {
+	_, _ = s.DB.Exec(`DELETE FROM links WHERE exp<?`, time.Now().Unix())
+	code := newCode()
+	_, err := s.DB.Exec(`INSERT INTO links(code,user_id,path,exp) VALUES(?,?,?,?)`, code, uid, rel, exp.Unix())
+	return code, err
 }
 
 // eachMovie walks the library, skipping incoming/ downloads, dot folders and "sample" clips.
@@ -38,23 +44,14 @@ func (s *Service) eachMovie(fn func(p, rel string, de fs.DirEntry)) {
 	})
 }
 
-// find resolves a link id back to a movie by walking the library.
-// shortcut: a full walk per request; fine for a personal library, add a cache if the library reaches thousands of files.
-func (s *Service) find(code string) (p, rel string, ok bool) {
-	s.eachMovie(func(pp, r string, _ fs.DirEntry) {
-		if !ok && hmac.Equal([]byte(code), []byte(s.Code(r))) {
-			p, rel, ok = pp, r, true
-		}
-	})
-	return
-}
-
-// short serves the movie itself: GET /v/<code>.
+// short serves the movie itself: GET /v/<code>, as the user who made the link, only while it is valid.
 func (s *Service) short(w http.ResponseWriter, r *http.Request) {
-	p, _, ok := s.find(r.PathValue("code"))
-	if !ok {
+	var uid, exp int64
+	var rel string
+	if s.DB.QueryRow(`SELECT user_id,path,exp FROM links WHERE code=?`, r.PathValue("code")).Scan(&uid, &rel, &exp) != nil ||
+		time.Now().Unix() > exp {
 		http.NotFound(w, r)
 		return
 	}
-	drive.ServeFile(w, r, p, true)
+	s.serve(w, r, uid, rel)
 }

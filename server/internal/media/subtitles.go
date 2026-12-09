@@ -2,7 +2,6 @@ package media
 
 import (
 	"bytes"
-	"crypto/hmac"
 	"errors"
 	"fmt"
 	"io"
@@ -28,8 +27,6 @@ type Sub struct {
 	Default bool   `json:"default,omitempty"`
 }
 
-func tokenOK(got, want string) bool { return hmac.Equal([]byte(got), []byte(want)) }
-
 func isSub(name string) bool {
 	e := strings.ToLower(filepath.Ext(name))
 	return e == ".srt" || e == ".vtt"
@@ -38,7 +35,7 @@ func isSub(name string) bool {
 // subsFor lists the subtitle files that belong to the movie at p. In a folder holding only this movie
 // (a torrent folder) every .srt/.vtt in it counts, including Subs/; in a shared folder only files named
 // after the movie do.
-func (s *Service) subsFor(p string) []Sub {
+func (s *Service) subsFor(p string, uid int64) []Sub {
 	dir := filepath.Dir(p)
 	base := strings.ToLower(strings.TrimSuffix(filepath.Base(p), filepath.Ext(p)))
 	alone := dir != s.Root && countVideos(dir) == 1
@@ -67,7 +64,7 @@ func (s *Service) subsFor(p string) []Sub {
 		}
 		rel, _ := filepath.Rel(s.Root, sp)
 		rel = filepath.ToSlash(rel)
-		subs = append(subs, Sub{Label: label, URL: "/subtitle/" + s.Token(rel) + "/" + escapePath(rel)})
+		subs = append(subs, Sub{Label: label, URL: "/subtitle/" + s.newToken(uid, rel) + "/" + escapePath(rel)})
 		return nil
 	})
 	sort.Slice(subs, func(i, j int) bool { return subs[i].Label < subs[j].Label })
@@ -127,7 +124,8 @@ func toVTT(b []byte) []byte {
 func (s *Service) subtitle(w http.ResponseWriter, r *http.Request) {
 	rel := r.PathValue("path")
 	p, err := drive.SafeJoin(s.Root, rel)
-	if err != nil || !isSub(rel) || !tokenOK(r.PathValue("token"), s.Token(rel)) {
+	u := s.linkUser(r.PathValue("token"), rel)
+	if err != nil || !isSub(rel) || u == nil || !s.Acc.For(u).Can(rel, false) {
 		http.NotFound(w, r)
 		return
 	}
@@ -149,12 +147,12 @@ func (s *Service) subtitle(w http.ResponseWriter, r *http.Request) {
 
 // addSub saves an uploaded subtitle next to a movie as "<movie>.<label>.srt|vtt".
 func (s *Service) addSub(w http.ResponseWriter, r *http.Request) {
-	if !auth.FromContext(r.Context()).Admin {
-		httpx.Error(w, 403, "admins only")
-		return
-	}
 	q := r.URL.Query()
 	movie, err := drive.SafeJoin(s.Root, q.Get("path"))
+	if err == nil && !s.Acc.For(auth.FromContext(r.Context())).Can(q.Get("path"), true) {
+		httpx.Error(w, 403, "no write access to this movie")
+		return
+	}
 	if err != nil || !IsVideo(movie) {
 		httpx.Error(w, 400, "bad movie path")
 		return

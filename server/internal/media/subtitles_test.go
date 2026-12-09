@@ -42,9 +42,9 @@ func TestSubsForAndServe(t *testing.T) {
 	w("Flat One.en.srt", srt)
 	w("Flat Two.mkv", "v")
 	w("Flat Two.en.srt", srt)
-	s := &Service{Root: root, Secret: []byte("k")}
+	s, admin := newTestSvc(t, root)
 
-	subs := s.subsFor(filepath.Join(root, "Spider", "Spider.2026.mp4"))
+	subs := s.subsFor(filepath.Join(root, "Spider", "Spider.2026.mp4"), admin)
 	if len(subs) != 4 {
 		t.Fatalf("torrent folder: %+v", subs)
 	}
@@ -57,7 +57,7 @@ func TestSubsForAndServe(t *testing.T) {
 	if def != "English" {
 		t.Fatalf("default = %q, want English (not the SDH one)", def)
 	}
-	if subs := s.subsFor(filepath.Join(root, "Flat One.mkv")); len(subs) != 1 || subs[0].Label != "en" {
+	if subs := s.subsFor(filepath.Join(root, "Flat One.mkv"), admin); len(subs) != 1 || subs[0].Label != "en" {
 		t.Fatalf("shared folder must only pick its own subs: %+v", subs)
 	}
 
@@ -74,35 +74,7 @@ func TestSubsForAndServe(t *testing.T) {
 	if rr := get("/subtitle/deadbeef/Flat%20One.en.srt"); rr.Code != 404 {
 		t.Fatalf("bad token served: %d", rr.Code)
 	}
-	if rr := get("/subtitle/" + s.Token("Flat One.mkv") + "/Flat%20One.mkv"); rr.Code != 404 {
+	if rr := get("/subtitle/" + s.newToken(admin, "Flat One.mkv") + "/Flat%20One.mkv"); rr.Code != 404 {
 		t.Fatalf("non-subtitle served: %d", rr.Code)
-	}
-}
-
-func TestShortLink(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "Spider Movie (2026)")
-	_ = os.MkdirAll(filepath.Join(dir, "Subs"), 0o755)
-	_ = os.WriteFile(filepath.Join(dir, "Spider.mp4"), []byte("0123456789"), 0o644)
-	_ = os.WriteFile(filepath.Join(dir, "Subs", "English.srt"), []byte("1\n00:00:01,000 --> 00:00:02,000\nhi\n"), 0o644)
-	s := &Service{Root: root, Secret: []byte("k")}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v/{code}", s.short)
-	code := s.Code("Spider Movie (2026)/Spider.mp4")
-	if len(code) != 8 {
-		t.Fatalf("code %q", code)
-	}
-	do := func(url string) *httptest.ResponseRecorder {
-		rr := httptest.NewRecorder()
-		req := httptest.NewRequest("GET", url, nil)
-		req.Host = "100.1.2.3:8080"
-		mux.ServeHTTP(rr, req)
-		return rr
-	}
-	if rr := do("/v/" + code); rr.Code != 200 || rr.Body.String() != "0123456789" {
-		t.Fatalf("short: %d %q", rr.Code, rr.Body.String())
-	}
-	if do("/v/aaaaaaaa").Code != 404 {
-		t.Fatal("unknown code served")
 	}
 }

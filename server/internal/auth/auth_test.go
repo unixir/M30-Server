@@ -89,3 +89,33 @@ func TestSetupLoginCSRFAndRateLimit(t *testing.T) {
 		t.Fatalf("expected 429 after %d failures, got %d", maxFails, c)
 	}
 }
+
+func TestGuestAccount(t *testing.T) {
+	s, mux := newServer(t)
+	cookie := call(mux, "POST", "/api/auth/setup", `{"name":"admin","password":"correct horse battery"}`, nil).Result().Cookies()[0]
+	same := map[string]string{"Sec-Fetch-Site": "same-origin"}
+	// "admin":true together with "guest":true must still give a plain guest.
+	if c := call(mux, "POST", "/api/users", `{"name":"guesty","password":"guest password 1","guest":true,"admin":true}`, same, cookie).Code; c != 201 {
+		t.Fatalf("create guest: %d", c)
+	}
+	u := s.verify("guesty", "guest password 1")
+	if u == nil || !u.Guest || u.Admin {
+		t.Fatalf("guest account wrong: %+v", u)
+	}
+	gc := call(mux, "POST", "/api/auth/login", `{"name":"guesty","password":"guest password 1"}`, nil).Result().Cookies()[0]
+	if c := call(mux, "GET", "/api/users", "", nil, gc).Code; c != 403 {
+		t.Fatalf("guest managed users: %d", c)
+	}
+	if !strings.Contains(call(mux, "GET", "/api/auth/state", "", nil, gc).Body.String(), `"guest":true`) {
+		t.Fatal("state must tell the UI this is a guest")
+	}
+	// NoGuest: the wrapper used for Drive, Photos, torrents and system info.
+	guarded := http.NewServeMux()
+	guarded.Handle("GET /x", s.Require(NoGuest(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))))
+	if c := call(guarded, "GET", "/x", "", nil, gc).Code; c != 403 {
+		t.Fatalf("guest reached a guarded route: %d", c)
+	}
+	if c := call(guarded, "GET", "/x", "", nil, cookie).Code; c != 204 {
+		t.Fatalf("admin blocked by NoGuest: %d", c)
+	}
+}

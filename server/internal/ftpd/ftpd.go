@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	ftpserver "github.com/fclairamb/ftpserverlib"
-	"github.com/spf13/afero"
 
+	"m30cloud/internal/access"
 	"m30cloud/internal/auth"
 )
 
@@ -21,6 +21,7 @@ type Driver struct {
 	PublicIP  string // IP put in PASV replies; behind Tailscale userspace mode the control conn looks like 127.0.0.1
 	Root      string
 	Auth      *auth.Service
+	Acc       *access.Service
 }
 
 func (d *Driver) GetSettings() (*ftpserver.Settings, error) {
@@ -45,13 +46,14 @@ func (d *Driver) ClientDisconnected(cc ftpserver.ClientContext) {
 
 func (d *Driver) AuthUser(cc ftpserver.ClientContext, user, pass string) (ftpserver.ClientDriver, error) {
 	ip := auth.PeerKey(cc.RemoteAddr().String())
-	if d.Auth.BasicLimited(ip, user, pass) == nil {
+	u := d.Auth.BasicLimited(ip, user, pass)
+	if u == nil {
 		// Length and edge spaces only, never the password: tells "client sent nothing/garbled" from "wrong password".
 		log.Printf("ftp: session %d: login failed for %q from %s (password length %d, edge spaces %t)", cc.ID(), user, ip,
 			len(pass), strings.TrimSpace(pass) != pass)
 		return nil, errors.New("bad credentials")
 	}
-	return afero.NewReadOnlyFs(afero.NewBasePathFs(afero.NewOsFs(), d.Root)), nil
+	return d.Acc.Fs(u, d.Root), nil // read-only, and only the folders this user was granted
 }
 
 func (d *Driver) GetTLSConfig() (*tls.Config, error) { return nil, errors.New("TLS not configured") }

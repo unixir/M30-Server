@@ -34,6 +34,7 @@ type User struct {
 	ID    int64  `json:"id"`
 	Name  string `json:"name"`
 	Admin bool   `json:"admin"`
+	Guest bool   `json:"guest"` // read-only account: no Drive/Photos/WebDAV home, only the movies an admin grants
 }
 
 type ctxKey struct{}
@@ -42,7 +43,9 @@ type ctxKey struct{}
 func FromContext(ctx context.Context) *User { u, _ := ctx.Value(ctxKey{}).(*User); return u }
 
 // WithUser attaches u to ctx (what Require does after authenticating).
-func WithUser(ctx context.Context, u *User) context.Context { return context.WithValue(ctx, ctxKey{}, u) }
+func WithUser(ctx context.Context, u *User) context.Context {
+	return context.WithValue(ctx, ctxKey{}, u)
+}
 
 type Service struct {
 	DB      *sql.DB
@@ -92,7 +95,7 @@ func (s *Service) setup(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusConflict, "already set up")
 		return
 	}
-	u, err := s.create(c.Name, c.Password, true)
+	u, err := s.create(c.Name, c.Password, true, false)
 	if err != nil {
 		httpx.Error(w, 400, err.Error())
 		return
@@ -154,7 +157,7 @@ func (s *Service) password(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) listUsers(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.DB.Query(`SELECT id,name,admin FROM users ORDER BY id`)
+	rows, err := s.DB.Query(`SELECT id,name,admin,guest FROM users ORDER BY id`)
 	if err != nil {
 		httpx.Error(w, 500, err.Error())
 		return
@@ -163,7 +166,7 @@ func (s *Service) listUsers(w http.ResponseWriter, r *http.Request) {
 	users := []User{}
 	for rows.Next() {
 		var u User
-		_ = rows.Scan(&u.ID, &u.Name, &u.Admin)
+		_ = rows.Scan(&u.ID, &u.Name, &u.Admin, &u.Guest)
 		users = append(users, u)
 	}
 	httpx.JSON(w, 200, users)
@@ -173,11 +176,12 @@ func (s *Service) createUser(w http.ResponseWriter, r *http.Request) {
 	var c struct {
 		credentials
 		Admin bool `json:"admin"`
+		Guest bool `json:"guest"`
 	}
 	if !httpx.Read(w, r, &c) {
 		return
 	}
-	u, err := s.create(c.Name, c.Password, c.Admin)
+	u, err := s.create(c.Name, c.Password, c.Admin && !c.Guest, c.Guest)
 	if err != nil {
 		httpx.Error(w, 400, err.Error())
 		return
@@ -201,7 +205,7 @@ type httpErr string
 
 func (e httpErr) Error() string { return string(e) }
 
-func (s *Service) create(name, password string, admin bool) (*User, error) {
+func (s *Service) create(name, password string, admin, guest bool) (*User, error) {
 	if !validName.MatchString(name) {
 		return nil, httpErr("username: 2-32 chars, lowercase letters, digits, - or _")
 	}
@@ -212,7 +216,7 @@ func (s *Service) create(name, password string, admin bool) (*User, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := s.DB.Exec(`INSERT INTO users(name,hash,admin,created) VALUES(?,?,?,?)`, name, string(h), admin, time.Now().Unix())
+	res, err := s.DB.Exec(`INSERT INTO users(name,hash,admin,guest,created) VALUES(?,?,?,?,?)`, name, string(h), admin, guest, time.Now().Unix())
 	if err != nil {
 		return nil, httpErr("username already taken")
 	}
@@ -220,13 +224,13 @@ func (s *Service) create(name, password string, admin bool) (*User, error) {
 	if s.OnUser != nil {
 		s.OnUser(name)
 	}
-	return &User{ID: id, Name: name, Admin: admin}, nil
+	return &User{ID: id, Name: name, Admin: admin, Guest: guest}, nil
 }
 
 func (s *Service) verify(name, password string) *User {
 	var u User
 	var hash string
-	err := s.DB.QueryRow(`SELECT id,name,admin,hash FROM users WHERE name=?`, name).Scan(&u.ID, &u.Name, &u.Admin, &hash)
+	err := s.DB.QueryRow(`SELECT id,name,admin,guest,hash FROM users WHERE name=?`, name).Scan(&u.ID, &u.Name, &u.Admin, &u.Guest, &hash)
 	if err != nil {
 		// Still run bcrypt so response time doesn't reveal which usernames exist.
 		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
@@ -282,7 +286,7 @@ func (s *Service) startSession(w http.ResponseWriter, r *http.Request, u *User) 
 		hashToken(token), u.ID, time.Now().Add(sessionTTL).Unix())
 	http.SetCookie(w, &http.Cookie{
 		Name: cookieName, Value: token, Path: "/", HttpOnly: true,
-		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+		Secure:   r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
 		SameSite: http.SameSiteStrictMode, MaxAge: int(sessionTTL.Seconds()),
 	})
 }
@@ -293,12 +297,32 @@ func (s *Service) sessionUser(r *http.Request) *User {
 		return nil
 	}
 	var u User
-	err = s.DB.QueryRow(`SELECT u.id,u.name,u.admin FROM sessions s JOIN users u ON u.id=s.user_id
-		WHERE s.token_hash=? AND s.expires>?`, hashToken(c.Value), time.Now().Unix()).Scan(&u.ID, &u.Name, &u.Admin)
+	err = s.DB.QueryRow(`SELECT u.id,u.name,u.admin,u.guest FROM sessions s JOIN users u ON u.id=s.user_id
+		WHERE s.token_hash=? AND s.expires>?`, hashToken(c.Value), time.Now().Unix()).Scan(&u.ID, &u.Name, &u.Admin, &u.Guest)
 	if err != nil {
 		return nil
 	}
 	return &u
+}
+
+// UserByID loads an account (nil if it was deleted); signed links use it so a deleted user's links die.
+func (s *Service) UserByID(id int64) *User {
+	var u User
+	if s.DB.QueryRow(`SELECT id,name,admin,guest FROM users WHERE id=?`, id).Scan(&u.ID, &u.Name, &u.Admin, &u.Guest) != nil {
+		return nil
+	}
+	return &u
+}
+
+// NoGuest rejects guest accounts (Drive, Photos, torrents, system info).
+func NoGuest(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if u := FromContext(r.Context()); u != nil && u.Guest {
+			httpx.Error(w, http.StatusForbidden, "not available to guest accounts")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Require rejects requests without a valid session and, for state-changing methods,

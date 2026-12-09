@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/net/webdav"
 
+	"m30cloud/internal/access"
 	"m30cloud/internal/auth"
 	"m30cloud/internal/drive"
 	"m30cloud/internal/ftpd"
@@ -72,7 +73,8 @@ func main() {
 			ph.Trigger()
 		}
 	}}
-	md := &media.Service{Root: movies, Cache: filepath.Join(data, "cache", "posters"), Secret: streamKey}
+	acc := &access.Service{DB: db, Root: movies}
+	md := &media.Service{Root: movies, Cache: filepath.Join(data, "cache", "posters"), Secret: streamKey, DB: db, Auth: au, Acc: acc}
 	tm := &torrent.Manager{DB: db, Cfg: torrent.Config{
 		Incoming:   filepath.Join(movies, "incoming"),
 		Movies:     movies,
@@ -94,12 +96,14 @@ func main() {
 
 	mux := http.NewServeMux()
 	au.Routes(mux)
-	dr.Routes(mux, au.Require)
-	ph.Routes(mux, au.Require)
+	noGuest := func(h http.Handler) http.Handler { return au.Require(auth.NoGuest(h)) } // guests only get movies
+	dr.Routes(mux, noGuest)
+	ph.Routes(mux, noGuest)
 	md.Routes(mux, au.Require)
-	tm.Routes(mux, au.Require)
-	si.Routes(mux, au.Require)
-	mux.Handle("/dav/", davHandler(data, au, ph))
+	acc.Routes(mux, au.Require)
+	tm.Routes(mux, noGuest)
+	si.Routes(mux, noGuest)
+	mux.Handle("/dav/", davHandler(data, movies, au, acc, ph))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.Handle("/", webui.Handler())
 
@@ -108,7 +112,7 @@ func main() {
 	go ph.Run(ctx)
 	go (&ftpd.Driver{
 		Addr: env("M30_FTP_ADDR", ":2121"), PasvStart: envInt("M30_FTP_PASV_START", 30000),
-		PasvEnd: envInt("M30_FTP_PASV_END", 30009), PublicIP: os.Getenv("M30_FTP_PUBLIC_IP"), Root: movies, Auth: au,
+		PasvEnd: envInt("M30_FTP_PASV_END", 30009), PublicIP: os.Getenv("M30_FTP_PUBLIC_IP"), Root: movies, Auth: au, Acc: acc,
 	}).Run()
 
 	srv := &http.Server{
@@ -143,10 +147,12 @@ func securityHeaders(next http.Handler) http.Handler {
 }
 
 // davHandler exposes each user's home folder over WebDAV (Basic auth) for phone backup apps:
-// /dav/photos/ is where PhotoSync / FolderSync upload.
-func davHandler(data string, au *auth.Service, ph *photos.Service) http.Handler {
+// /dav/photos/ is where PhotoSync / FolderSync upload. /dav/movies/ is the movie library, read-only and
+// limited to the folders the user was granted (the only part guests may use).
+func davHandler(data, movies string, au *auth.Service, acc *access.Service, ph *photos.Service) http.Handler {
 	var mu sync.Mutex
 	locks := map[string]webdav.LockSystem{}
+	movieLocks := webdav.NewMemLS()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, pass, ok := r.BasicAuth()
 		var u *auth.User
@@ -156,6 +162,14 @@ func davHandler(data string, au *auth.Service, ph *photos.Service) http.Handler 
 		if u == nil {
 			w.Header().Set("WWW-Authenticate", `Basic realm="M30 Cloud", charset="UTF-8"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/dav/movies" || strings.HasPrefix(r.URL.Path, "/dav/movies/") {
+			(&webdav.Handler{Prefix: "/dav/movies", FileSystem: acc.Dav(u, movies), LockSystem: movieLocks}).ServeHTTP(w, r)
+			return
+		}
+		if u.Guest {
+			http.Error(w, "guest accounts only have /dav/movies/", http.StatusForbidden)
 			return
 		}
 		mu.Lock()
