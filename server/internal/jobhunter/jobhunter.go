@@ -31,6 +31,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("GET /api/jobhunter", admin(s.get))
 	mux.Handle("PUT /api/jobhunter/config", admin(s.put))
 	mux.Handle("POST /api/jobhunter/run", admin(s.run))
+	mux.Handle("GET /api/jobhunter/mails", admin(s.mails))
 }
 
 func (s *Service) readMap(name string) map[string]any {
@@ -106,4 +107,19 @@ func (s *Service) run(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// mails returns the daemon's last-30-days mail log, newest first.
+func (s *Service) mails(w http.ResponseWriter, _ *http.Request) {
+	var recs []json.RawMessage
+	if b, err := os.ReadFile(filepath.Join(s.Dir, "mails.json")); err == nil {
+		_ = json.Unmarshal(b, &recs)
+	}
+	for i, j := 0, len(recs)-1; i < j; i, j = i+1, j-1 {
+		recs[i], recs[j] = recs[j], recs[i]
+	}
+	if recs == nil {
+		recs = []json.RawMessage{}
+	}
+	httpx.JSON(w, 200, recs)
 }

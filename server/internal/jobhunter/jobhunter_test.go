@@ -88,6 +88,22 @@ func TestValidationAndRunNow(t *testing.T) {
 	}
 }
 
+func TestMailsNewestFirstAdminOnly(t *testing.T) {
+	_, h, dir := setup(t)
+	_ = os.WriteFile(filepath.Join(dir, "mails.json"), []byte(`[{"subject":"first"},{"subject":"second"}]`), 0o644)
+	if rr := do(h, false, "GET", "/api/jobhunter/mails", ""); rr.Code != 403 {
+		t.Fatalf("non-admin: %d", rr.Code)
+	}
+	rr := do(h, true, "GET", "/api/jobhunter/mails", "")
+	if rr.Code != 200 || strings.Index(rr.Body.String(), "second") > strings.Index(rr.Body.String(), "first") {
+		t.Fatalf("order: %s", rr.Body)
+	}
+	_ = os.Remove(filepath.Join(dir, "mails.json"))
+	if rr := do(h, true, "GET", "/api/jobhunter/mails", ""); strings.TrimSpace(rr.Body.String()) != "[]" {
+		t.Fatalf("empty log: %s", rr.Body)
+	}
+}
+
 func TestDisabledWithoutDir(t *testing.T) {
 	mux := http.NewServeMux()
 	(&Service{}).Routes(mux, func(h http.Handler) http.Handler { return h })
