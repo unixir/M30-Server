@@ -73,6 +73,24 @@ All three scripts live in `deploy/phone/`. Ports: web + WebDAV `8080`, FTP `2121
 - The load average of about 9 is not real load: it is kernel threads (cpufreq governor, mmc, TrustZone) that always sit in uninterruptible wait; the CPU is mostly idle.
 - **LineageOS: not done and not recommended.** Flashing it erases `/data`, which holds the Debian chroot, the databases, movies and the Job Hunter; it would also mean a custom recovery, an unofficial build for this Exynos 7904 phone, and re-doing root (Magisk above v25.2 hangs this phone). That breaks the servers, which was the user's condition for not doing it.
 
+## The TV (Vu, adb over USB, 2026-12-09)
+
+| | |
+|---|---|
+| Model | Vu TV FFM (made by Hisense), MediaTek **m7632**, 4× Cortex-A55, 32-bit Android, 1.8 GB RAM |
+| OS | **Android TV 11** (leanback), stock home = Google TV launcher `launcherx`. VLC 3.7.2, Projectivity 4.74 |
+| Video decode | Hardware `OMX.MS.HEVC.Decoder` up to 4096×2176 @ 60 (measured 84 fps at 4K), plus AV1, VP9 and Dolby Vision/HDR10 decoders, so HEVC Main 10 4K is within its hardware |
+| Wi-Fi | **2.4 GHz** (2427 MHz), RSSI −41, link 270 Mbps |
+
+**Playback test over adb (2026-12-09, 18:32):** started the Odyssey short link in VLC with `am start ... --el position 600000` (10 min in), with TV Tailscale switched on through the app UI. VLC used the **hardware `OMX.MS.AVC.Decoder`** (so this Odyssey file is H.264, not the HEVC 4K one), VLC at about 17% CPU. SurfaceFlinger frame times over 47 s: **23.99 fps** (24p film), longest gap 74 ms, 6 gaps over 60 ms (one extra refresh, normal 24p-on-60 Hz cadence), no freezes. VLC's "picture too late" warnings appeared only in the first second after the seek. Verdict: **plays smoothly** from the M30 over Tailscale. Side note: `com.google.android.katniss:interactor` (Google Assistant) uses about 45% CPU all the time, and the Tailscale app about 24% while streaming.
+
+**TV changes:** none lasting. Tried, all undone by the TV itself at the next boot:
+- `cmd package set-home-activity com.spocky.projengmenu/.ui.home.MainActivity`: accepted, but Android still starts `launcherx` as home at boot.
+- `pm disable-user --user 0` on `launcherx`, `setupwraith`, then also `com.hisense.tv.protector`: **this firmware re-enables every disabled package at boot**, so `disable-user` can't stick here.
+- Disabling just the home activities: refused ("Shell cannot change component state").
+
+**Decision (user):** keep as is. At power-on the stock launcher shows for about 2 s, then Projectivity's accessibility service takes over. The only method that does survive reboots on this TV is `pm uninstall --user 0` (the earlier debloat used it for 6 apps), which the user's rule forbids for system apps; undo would be `cmd package install-existing <pkg>`.
+
 ## Done ✅
 
 - Rooted with Magisk 25.2; backups of every critical partition in `D:\Projects\m30\backup\m30backup\` (outside the repo, with `SHA256SUMS`; `BOOT.img` is the known-good rooted boot).
