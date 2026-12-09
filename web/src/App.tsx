@@ -1,7 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { CheckCircle2, Cloud, Command, Film, FolderOpen, Image, LayoutDashboard, LogOut, Magnet, Search, Settings as Cog, TriangleAlert, X } from 'lucide-react'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { BrowserRouter, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { cx, Progress, Spinner, Toaster } from './components/ui'
 import { api, bytes, clearUploads, useUploads, type User } from './lib/api'
 import Dashboard from './pages/Dashboard'
@@ -68,6 +68,9 @@ function Shell() {
   const { user, logout } = useUser()
   const [palette, setPalette] = useState(false)
   const loc = useLocation()
+  // Guests only get movies (the server refuses everything else anyway).
+  const nav = user.guest ? NAV.filter((n) => n.to === '/movies' || n.to === '/settings') : NAV
+  const only = (el: ReactNode) => (user.guest ? <Navigate to="/movies" replace /> : el)
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette((p) => !p) }
@@ -88,11 +91,11 @@ function Shell() {
               <div className="text-xs text-zinc-500">your pocket server</div>
             </div>
           </div>
-          <button onClick={() => setPalette(true)} className="mb-4 flex items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.04] px-3 py-2 text-sm text-zinc-400 hover:bg-white/[0.08] cursor-pointer">
+          {!user.guest && <button onClick={() => setPalette(true)} className="mb-4 flex items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.04] px-3 py-2 text-sm text-zinc-400 hover:bg-white/[0.08] cursor-pointer">
             <Search className="size-4" /> Search… <kbd className="ml-auto flex items-center gap-0.5 rounded-md bg-white/10 px-1.5 text-[10px]"><Command className="size-3" />K</kbd>
-          </button>
+          </button>}
           <nav className="flex flex-col gap-1">
-            {NAV.map(({ to, label, icon: Icon }) => (
+            {nav.map(({ to, label, icon: Icon }) => (
               <NavLink key={to} to={to} end={to === '/'} className={({ isActive }) => cx('relative flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium transition', isActive ? 'text-white' : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]')}>
                 {({ isActive }) => (
                   <>
@@ -107,7 +110,7 @@ function Shell() {
             <div className="grid size-9 place-items-center rounded-xl bg-gradient-to-br from-fuchsia-500 to-violet-600 text-sm font-bold uppercase">{user.name[0]}</div>
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-medium">{user.name}</div>
-              <div className="text-xs text-zinc-500">{user.admin ? 'Admin' : 'Member'}</div>
+              <div className="text-xs text-zinc-500">{user.admin ? 'Admin' : user.guest ? 'Guest' : 'Member'}</div>
             </div>
             <button aria-label="Log out" title="Log out" onClick={logout} className="rounded-lg p-2 text-zinc-400 hover:bg-white/10 hover:text-white cursor-pointer"><LogOut className="size-4" /></button>
           </div>
@@ -118,11 +121,11 @@ function Shell() {
         <AnimatePresence mode="wait">
           <motion.div key={loc.pathname} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.18 }}>
             <Routes location={loc}>
-              <Route path="/" element={<Dashboard />} />
-              <Route path="/drive/*" element={<Drive />} />
-              <Route path="/photos" element={<Photos />} />
+              <Route path="/" element={only(<Dashboard />)} />
+              <Route path="/drive/*" element={only(<Drive />)} />
+              <Route path="/photos" element={only(<Photos />)} />
               <Route path="/movies" element={<Movies />} />
-              <Route path="/torrents" element={<Torrents />} />
+              <Route path="/torrents" element={only(<Torrents />)} />
               <Route path="/settings" element={<Settings />} />
             </Routes>
           </motion.div>
@@ -131,7 +134,7 @@ function Shell() {
 
       {/* Mobile tab bar */}
       <nav className="glass fixed inset-x-3 bottom-3 z-40 flex justify-around rounded-3xl bg-zinc-900/70 px-2 py-2 md:hidden" style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}>
-        {NAV.map(({ to, label, icon: Icon }) => (
+        {nav.map(({ to, label, icon: Icon }) => (
           <NavLink key={to} to={to} end={to === '/'} className={({ isActive }) => cx('flex flex-col items-center gap-0.5 rounded-2xl px-2 py-1 text-[10px] font-medium', isActive ? 'text-violet-300' : 'text-zinc-500')}>
             <Icon className="size-5" />{label}
           </NavLink>
@@ -139,7 +142,7 @@ function Shell() {
       </nav>
 
       <UploadTray />
-      <Palette open={palette} onClose={() => setPalette(false)} />
+      {!user.guest && <Palette open={palette} onClose={() => setPalette(false)} />}
     </div>
   )
 }
