@@ -57,6 +57,13 @@ All three scripts live in `deploy/phone/`. Ports: web + WebDAV `8080`, FTP `2121
 - **Known limits:** estimate is saved at connection close and includes VLC's read-ahead buffer; a grant on a single movie *file* does not cover its `.srt` in another folder (grant the folder); read-write only affects the web API (delete, add subtitles), FTP/WebDAV stay read-only.
 - **Not done / needs the user:** throughput test (LAN vs Tailscale) and the FTP curl check from the PC, because the PC is not on the tailnet and the LAN firewall is closed by design. Odyssey is HEVC Main 10 4K at 6.5 Mbps: the lag is almost certainly the TV's decoder, not the network; try a 1080p copy.
 
+## Job hunter (added 2026-12-09, separate repo `D:\Projects\m30\JobHunter`, deployed)
+
+- Daemon `jobhunter` runs in the chroot next to m30cloud (started by `m30-start`), data in `/srv/jobhunter` (`/data/srv/jobhunter` on Android), output in Drive > Jobs. Node 18 + the Claude CLI (`npm i -g @anthropic-ai/claude-code`, 2.1.337) are installed in the chroot and run fine on kernel 4.4.
+- **Waiting on the user:** `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token` on the PC) and the `MAIL_*` values in `/data/srv/jobhunter/.env`. Until the token exists the daemon does nothing and says so in Settings.
+- Admin panel: Settings > Job hunter (frequency, match %, titles, locations, pause, Run now). The daemon re-reads `config.json` every 30 s. Code: `server/internal/jobhunter`.
+- Update it with `JobHunter/deploy.sh` (never overwrites the phone's resume/config/.env).
+
 ## Done ✅
 
 - Rooted with Magisk 25.2; backups of every critical partition in `D:\Projects\m30\backup\m30backup\` (outside the repo, with `SHA256SUMS`; `BOOT.img` is the known-good rooted boot).
