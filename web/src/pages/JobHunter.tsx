@@ -1,0 +1,143 @@
+import { Briefcase, ExternalLink, Mail, Mailbox, Play } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Navigate } from 'react-router-dom'
+import { useUser } from '../App'
+import { Button, Card, Empty, Input, PageHeader, toast } from '../components/ui'
+import { api, useApi } from '../lib/api'
+
+type Job = { ID: string; Title: string; Company: string; Location: string; URL: string; Status: string; Match: number; ApplyEmail: string; RemoteIntl: boolean; Folder: string; Seen: string; Reason: string }
+
+export default function JobHunter() {
+  const { user } = useUser()
+  if (!user.admin) return <Navigate to="/" replace />
+  return (
+    <div>
+      <PageHeader title="Job Hunter" subtitle="Searches job boards for you, scores them against your resume and prepares applications" />
+      <div className="grid gap-4 xl:grid-cols-2">
+        <SettingsCard />
+        <JobsList />
+      </div>
+    </div>
+  )
+}
+
+// Matches first, with the apply link; "ready" ones have a resume folder in Drive > Jobs.
+function JobsList() {
+  const { data } = useApi<Job[]>('/api/jobhunter/jobs')
+  return (
+    <Card className="p-6">
+      <h2 className="mb-4 flex items-center gap-2 font-semibold"><span className="rounded-xl bg-violet-500/15 p-1.5 text-violet-300"><Mailbox className="size-4" /></span>Jobs found{data ? ` (${data.length})` : ''}</h2>
+      {!data?.length ? (
+        <Empty icon={<Briefcase className="size-8" />} title="Nothing yet">Matches appear here after the first search. Use “Run now” on the left.</Empty>
+      ) : (
+        <ul className="max-h-[36rem] space-y-2 overflow-auto">
+          {data.map((j) => (
+            <li key={j.ID} className="rounded-2xl bg-white/[0.04] p-3 text-sm">
+              <div className="flex items-start gap-3">
+                <div className={'grid size-11 shrink-0 place-items-center rounded-xl text-sm font-bold ' + (j.Status === 'ready' ? 'bg-emerald-500/20 text-emerald-300' : j.Status === 'match' ? 'bg-amber-500/20 text-amber-300' : 'bg-white/10 text-zinc-300')}>{j.Match}%</div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium leading-snug">{j.Title}</div>
+                  <div className="text-xs text-zinc-400">{j.Company} · {j.Location}</div>
+                  <div className="mt-1 flex flex-wrap gap-1.5 text-[11px]">
+                    {j.ApplyEmail && <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-violet-200">email: {j.ApplyEmail}</span>}
+                    {j.RemoteIntl && <span className="rounded-full bg-cyan-500/20 px-2 py-0.5 text-cyan-200">remote, open to India</span>}
+                    {j.Status === 'ready' && <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-emerald-200">resume ready: Drive → Jobs → {j.Folder}</span>}
+                    {j.Status === 'match' && <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-amber-200">resume pending</span>}
+                    {j.Status === 'low' && <span className="rounded-full bg-white/10 px-2 py-0.5 text-zinc-300">below your match level</span>}
+                  </div>
+                  {j.Reason && <div className="mt-1 text-xs text-zinc-500">{j.Reason}</div>}
+                </div>
+                <a href={j.URL} target="_blank" rel="noreferrer noopener" aria-label={`Open ${j.Title}`} className="shrink-0 rounded-lg p-2 text-violet-300 hover:bg-white/10"><ExternalLink className="size-4" /></a>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  )
+}
+
+type JH = {
+  config: { intervalHours?: number; minMatch?: number; paused?: boolean; excludeContract?: boolean; titles?: string[]; locations?: string[] }
+  status: { running?: boolean; lastRun?: string; nextRun?: string; lastSummary?: string; lastError?: string }
+}
+
+const when = (iso?: string) => (iso && !iso.startsWith('0001') ? new Date(iso).toLocaleString() : 'never')
+
+// Controls the separate job-hunter daemon: it re-reads these settings every 30 s, so a new frequency applies at once.
+function SettingsCard() {
+  const { data, error, reload } = useApi<JH>('/api/jobhunter')
+  const [f, setF] = useState({ intervalHours: 3, minMatch: 70, paused: false, excludeContract: true, titles: '', locations: '' })
+  useEffect(() => {
+    const c = data?.config
+    if (c) setF({ intervalHours: c.intervalHours ?? 3, minMatch: c.minMatch ?? 70, paused: !!c.paused, excludeContract: c.excludeContract !== false, titles: (c.titles ?? []).join('\n'), locations: (c.locations ?? []).join('\n') })
+  }, [data])
+  if (error || !data) return null // feature is off on this server (or still loading)
+  const lines = (t: string) => t.split('\n').map((x) => x.trim()).filter(Boolean)
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault()
+    try {
+      await api('/api/jobhunter/config', { method: 'PUT', body: { ...f, intervalHours: Number(f.intervalHours), minMatch: Number(f.minMatch), titles: lines(f.titles), locations: lines(f.locations) } })
+      toast('Job hunter settings saved'); reload()
+    } catch (err) { toast((err as Error).message, 'err') }
+  }
+  const st = data.status
+  return (
+    <Card className="p-6"><h2 className="mb-4 flex items-center gap-2 font-semibold"><span className="rounded-xl bg-violet-500/15 p-1.5 text-violet-300"><Briefcase className="size-4" /></span>Settings</h2>
+      <div className="mb-4 space-y-1 rounded-2xl bg-white/[0.04] p-3 text-sm text-zinc-400">
+        <div>{st.running ? <b className="text-emerald-300">Searching now…</b> : <>Last search: <b className="text-zinc-200">{when(st.lastRun)}</b> · next: <b className="text-zinc-200">{f.paused ? 'paused' : when(st.nextRun)}</b></>}</div>
+        {st.lastSummary && <div>{st.lastSummary}</div>}
+        {st.lastError && <div className="text-rose-300">Last problem: {st.lastError}</div>}
+      </div>
+      <form onSubmit={save} className="space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="text-sm text-zinc-400">Search every (hours)
+            <Input type="number" min={1} max={48} value={f.intervalHours} onChange={(e) => setF({ ...f, intervalHours: Number(e.target.value) })} required />
+          </label>
+          <label className="text-sm text-zinc-400">Prepare resume at match % or higher
+            <Input type="number" min={1} max={100} value={f.minMatch} onChange={(e) => setF({ ...f, minMatch: Number(e.target.value) })} required />
+          </label>
+        </div>
+        <label className="block text-sm text-zinc-400">Job titles (one per line)
+          <textarea value={f.titles} onChange={(e) => setF({ ...f, titles: e.target.value })} rows={3} className="mt-1 w-full rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-sm text-zinc-100 outline-none focus:border-violet-400/60" />
+        </label>
+        <label className="block text-sm text-zinc-400">Locations, most wanted first (one per line)
+          <textarea value={f.locations} onChange={(e) => setF({ ...f, locations: e.target.value })} rows={4} className="mt-1 w-full rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-sm text-zinc-100 outline-none focus:border-violet-400/60" />
+        </label>
+        <div className="flex flex-wrap items-center gap-4">
+          <label className="flex items-center gap-2 text-sm text-zinc-400"><input type="checkbox" checked={f.excludeContract} onChange={(e) => setF({ ...f, excludeContract: e.target.checked })} className="accent-violet-500" />Skip contract jobs</label>
+          <label className="flex items-center gap-2 text-sm text-zinc-400"><input type="checkbox" checked={f.paused} onChange={(e) => setF({ ...f, paused: e.target.checked })} className="accent-violet-500" />Pause searching</label>
+          <div className="ml-auto flex gap-2">
+            <Button type="button" icon={<Play className="size-4" />} onClick={async () => { try { await api('/api/jobhunter/run', { method: 'POST', body: {} }); toast('Search requested: starts within 30 seconds') } catch (err) { toast((err as Error).message, 'err') } }}>Run now</Button>
+            <Button type="submit" variant="primary">Save</Button>
+          </div>
+        </div>
+        <MailLog />
+        <p className="text-xs text-zinc-500">Changes apply within 30 seconds. A longer interval uses less battery, CPU and Claude usage. Resumes and cover letters appear in Drive → Jobs.</p>
+      </form>
+    </Card>
+  )
+}
+
+type MailRec = { time: string; subject: string; body: string; sent: boolean; error?: string }
+
+// Every mail the hunter sent in the last 30 days (a missed email can be read here). URLs are tappable.
+function MailLog() {
+  const { data } = useApi<MailRec[]>('/api/jobhunter/mails')
+  const link = (t: string) => t.split(/(https?:\/\/\S+)/g).map((p, i) => (/^https?:\/\//.test(p) ? <a key={i} href={p} target="_blank" rel="noreferrer noopener" className="break-all text-violet-300 underline">{p}</a> : p))
+  return (
+    <details className="rounded-2xl bg-white/[0.04] p-3 text-sm">
+      <summary className="flex cursor-pointer items-center gap-2 text-zinc-300"><Mail className="size-4" />Mails from the last 30 days ({data?.length ?? 0})</summary>
+      <div className="mt-3 max-h-96 space-y-2 overflow-auto">
+        {!data?.length && <p className="text-zinc-500">No mails yet.</p>}
+        {data?.map((m, i) => (
+          <details key={i} className="rounded-xl bg-black/20 p-2">
+            <summary className="cursor-pointer text-zinc-200">{m.subject} <span className="text-xs text-zinc-500">· {new Date(m.time).toLocaleString()}{m.sent ? '' : ' · not emailed'}</span></summary>
+            <pre className="mt-2 whitespace-pre-wrap font-sans text-xs text-zinc-400">{link(m.body)}</pre>
+            {m.error && <p className="text-xs text-rose-300">{m.error}</p>}
+          </details>
+        ))}
+      </div>
+    </details>
+  )
+}

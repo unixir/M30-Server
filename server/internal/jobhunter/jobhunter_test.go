@@ -104,6 +104,26 @@ func TestMailsNewestFirstAdminOnly(t *testing.T) {
 	}
 }
 
+func TestJobsListOnlyWorthwhile(t *testing.T) {
+	_, h, dir := setup(t)
+	_ = os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"Jobs":{
+	 "a":{"ID":"a","Title":"low55","Status":"low","Match":55,"Priority":55},
+	 "b":{"ID":"b","Title":"ready80","Status":"ready","Match":80,"Priority":80,"URL":"https://x.example/b"},
+	 "c":{"ID":"c","Title":"rejected","Status":"rejected","Match":90,"Priority":90},
+	 "d":{"ID":"d","Title":"low30","Status":"low","Match":30,"Priority":30},
+	 "e":{"ID":"e","Title":"skipped","Status":"skipped"},
+	 "f":{"ID":"f","Title":"ready95","Status":"ready","Match":95,"Priority":120}}}`), 0o644)
+	if rr := do(h, false, "GET", "/api/jobhunter/jobs", ""); rr.Code != 403 {
+		t.Fatalf("non-admin: %d", rr.Code)
+	}
+	rr := do(h, true, "GET", "/api/jobhunter/jobs", "")
+	var got []jobView
+	_ = json.Unmarshal(rr.Body.Bytes(), &got)
+	if len(got) != 3 || got[0].Title != "ready95" || got[1].Title != "ready80" || got[2].Title != "low55" || got[1].URL != "https://x.example/b" {
+		t.Fatalf("jobs = %+v", got)
+	}
+}
+
 func TestDisabledWithoutDir(t *testing.T) {
 	mux := http.NewServeMux()
 	(&Service{}).Routes(mux, func(h http.Handler) http.Handler { return h })

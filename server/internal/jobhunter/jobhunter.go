@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 
 	"m30cloud/internal/auth"
 	"m30cloud/internal/httpx"
@@ -32,6 +34,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("PUT /api/jobhunter/config", admin(s.put))
 	mux.Handle("POST /api/jobhunter/run", admin(s.run))
 	mux.Handle("GET /api/jobhunter/mails", admin(s.mails))
+	mux.Handle("GET /api/jobhunter/jobs", admin(s.jobs))
 }
 
 func (s *Service) readMap(name string) map[string]any {
@@ -122,4 +125,42 @@ func (s *Service) mails(w http.ResponseWriter, _ *http.Request) {
 		recs = []json.RawMessage{}
 	}
 	httpx.JSON(w, 200, recs)
+}
+
+type jobView struct {
+	ID         string
+	Title      string
+	Company    string
+	Location   string
+	URL        string
+	Status     string
+	Match      int
+	Priority   int
+	ApplyEmail string
+	RemoteIntl bool
+	Folder     string
+	Seen       time.Time
+	Reason     string
+}
+
+// jobs lists what the daemon found worth looking at: ready resumes, matches still waiting for a resume, and
+// near misses (50%+), best first. Rejected and filtered-out postings stay in the daemon's state file only.
+func (s *Service) jobs(w http.ResponseWriter, _ *http.Request) {
+	var st struct{ Jobs map[string]jobView }
+	if b, err := os.ReadFile(filepath.Join(s.Dir, "state.json")); err == nil {
+		_ = json.Unmarshal(b, &st)
+	}
+	out := []jobView{}
+	for _, j := range st.Jobs {
+		if j.Status == "ready" || j.Status == "match" || (j.Status == "low" && j.Match >= 50) {
+			out = append(out, j)
+		}
+	}
+	sort.Slice(out, func(i, k int) bool {
+		if (out[i].Status == "ready") != (out[k].Status == "ready") {
+			return out[i].Status == "ready"
+		}
+		return out[i].Priority > out[k].Priority
+	})
+	httpx.JSON(w, 200, out[:min(len(out), 150)])
 }

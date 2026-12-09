@@ -1,11 +1,12 @@
 import { AnimatePresence, motion } from 'motion/react'
-import { CheckCircle2, Cloud, Command, Film, FolderOpen, Image, LayoutDashboard, LogOut, Magnet, Search, Settings as Cog, TriangleAlert, X } from 'lucide-react'
+import { Briefcase, CheckCircle2, Cloud, Command, Film, FolderOpen, Image, LayoutDashboard, LogOut, Magnet, Search, Settings as Cog, TriangleAlert, X } from 'lucide-react'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { cx, Progress, Spinner, Toaster } from './components/ui'
 import { api, bytes, clearUploads, useUploads, type User } from './lib/api'
 import Dashboard from './pages/Dashboard'
 import Drive from './pages/Drive'
+import JobHunter from './pages/JobHunter'
 import Login from './pages/Login'
 import Movies from './pages/Movies'
 import Photos from './pages/Photos'
@@ -21,6 +22,7 @@ const NAV = [
   { to: '/photos', label: 'Photos', icon: Image },
   { to: '/movies', label: 'Movies', icon: Film },
   { to: '/torrents', label: 'Torrents', icon: Magnet },
+  { to: '/jobs', label: 'Job Hunter', icon: Briefcase, admin: true },
   { to: '/settings', label: 'Settings', icon: Cog },
 ]
 
@@ -69,7 +71,7 @@ function Shell() {
   const [palette, setPalette] = useState(false)
   const loc = useLocation()
   // Guests only get movies (the server refuses everything else anyway).
-  const nav = user.guest ? NAV.filter((n) => n.to === '/movies' || n.to === '/settings') : NAV
+  const nav = (user.guest ? NAV.filter((n) => n.to === '/movies' || n.to === '/settings') : NAV).filter((n) => !('admin' in n) || user.admin)
   const only = (el: ReactNode) => (user.guest ? <Navigate to="/movies" replace /> : el)
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -126,6 +128,7 @@ function Shell() {
               <Route path="/photos" element={only(<Photos />)} />
               <Route path="/movies" element={<Movies />} />
               <Route path="/torrents" element={only(<Torrents />)} />
+              <Route path="/jobs" element={only(<JobHunter />)} />
               <Route path="/settings" element={<Settings />} />
             </Routes>
           </motion.div>
@@ -175,17 +178,18 @@ function UploadTray() {
 
 function Palette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const nav = useNavigate()
+  const { user } = useUser()
   const [q, setQ] = useState('')
   const [sel, setSel] = useState(0)
   const items = useMemo(() => {
     const all: { label: string; hint: string; icon: ReactNode; run: () => void }[] = [
-      ...NAV.map((n) => ({ label: n.label, hint: 'Go to', icon: <n.icon className="size-4" />, run: () => nav(n.to) })),
+      ...NAV.filter((n) => !('admin' in n) || user.admin).map((n) => ({ label: n.label, hint: 'Go to', icon: <n.icon className="size-4" />, run: () => nav(n.to) })),
       { label: 'Add magnet link', hint: 'Torrents', icon: <Magnet className="size-4" />, run: () => nav('/torrents?add=1') },
       { label: 'Upload to Drive', hint: 'Drive', icon: <FolderOpen className="size-4" />, run: () => nav('/drive?upload=1') },
       ...(q.length > 1 ? [{ label: `Search files for “${q}”`, hint: 'Drive', icon: <Search className="size-4" />, run: () => nav(`/drive?q=${encodeURIComponent(q)}`) }] : []),
     ]
     return all.filter((i) => i.label.toLowerCase().includes(q.toLowerCase()) || i.label.startsWith('Search files'))
-  }, [q, nav])
+  }, [q, nav, user.admin])
   useEffect(() => { if (open) { setQ(''); setSel(0) } }, [open])
   const run = (i: number) => { items[i]?.run(); onClose() }
   return (

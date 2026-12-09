@@ -1,5 +1,5 @@
 import { motion } from 'motion/react'
-import { BatteryCharging, BatteryMedium, Cpu, Film, HardDrive, Image, Magnet, MemoryStick, Thermometer, Timer, Upload } from 'lucide-react'
+import { Briefcase, BatteryCharging, BatteryMedium, Cpu, Film, HardDrive, Image, Magnet, MemoryStick, Thermometer, Timer, Upload } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useUser } from '../App'
@@ -52,6 +52,14 @@ export default function Dashboard() {
         <h1 className="text-3xl font-bold tracking-tight md:text-4xl">{greeting}, <span className="text-gradient">{user.name}</span></h1>
         <p className="mt-1 text-sm text-zinc-400">{s ? <>Server <b className="text-zinc-300">{s.hostname}</b> has been up for {duration(s.uptime)}</> : 'Connecting to your server…'}</p>
       </div>
+
+      {user.admin && (
+        <Link to="/jobs" className="mb-4 flex items-center gap-4 rounded-3xl border border-white/10 bg-gradient-to-r from-violet-500/20 to-cyan-500/10 p-5 transition hover:border-violet-400/40">
+          <div className="rounded-2xl bg-white/10 p-3"><Briefcase className="size-6 text-violet-200" /></div>
+          <div className="flex-1"><div className="font-semibold">Job Hunter</div><div className="text-sm text-zinc-400">See the jobs found, their apply links, and change how often it searches</div></div>
+          <span className="text-sm text-violet-300">Open →</span>
+        </Link>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-3">
         <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="lg:row-span-2">
