@@ -12,6 +12,15 @@ while true; do
   # Userspace networking: Android has no /dev/net/tun, and inbound tailnet traffic still reaches localhost.
   pgrep -x tailscaled >/dev/null || tailscaled --tun=userspace-networking --state=/srv/tailscale/tailscaled.state \
     --socket=/run/tailscale/tailscaled.sock >> /srv/tailscaled.log 2>&1 &
-  pgrep -x m30cloud >/dev/null || /usr/local/bin/m30cloud >> /srv/m30cloud.log 2>&1 &
+  # FTP passive replies must name the tailnet IP: through userspace Tailscale every client looks local (127.0.0.1).
+  # shortcut: read once per m30cloud start (waits up to 30 s at boot); if Tailscale had no IP yet, FTP lists fail
+  # until m30cloud restarts.
+  if ! pgrep -x m30cloud >/dev/null; then
+    for i in 1 2 3 4 5 6; do
+      M30_FTP_PUBLIC_IP=$(tailscale --socket=/run/tailscale/tailscaled.sock ip -4 2>/dev/null | head -1)
+      [ -n "$M30_FTP_PUBLIC_IP" ] && break; sleep 5
+    done
+    M30_FTP_PUBLIC_IP=$M30_FTP_PUBLIC_IP /usr/local/bin/m30cloud >> /srv/m30cloud.log 2>&1 &
+  fi
   sleep 30
 done

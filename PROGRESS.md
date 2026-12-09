@@ -66,7 +66,8 @@ All three scripts live in `deploy/phone/`. Ports: web + WebDAV `8080`, FTP `2121
 6. Optional: on-demand audio conversion so MKV/AC3/DTS play in the browser; embedding subtitles into the video.
 7. 👤 SD card (about 128 GB): move `/data/srv/m30` onto it and update the paths in `m30-boot.sh` and `m30-start`.
 8. 👤 Keep an **off-PC copy of `EFS`, `CPEFS`, `m9kefs*`**. They hold the IMEI and modem calibration and cannot be recreated.
-9. Open question: FTP over the tailnet probably advertises `127.0.0.1` in passive mode. Untested.
+9. FTP passive mode over the tailnet: fixed. `m30-start` passes the Tailscale IP as `M30_FTP_PUBLIC_IP` (it was advertising `127.0.0.1`). VLC itself uses EPSV, so this was not the TV problem; its saved VLC login sends a wrong password (logged as "ftp: … login failed … password length N"). Movies play fine through the website's HTTP "Copy VLC link" on the S24 and TV.
+   - Login limiter: behind userspace Tailscale every device arrived as 127.0.0.1 and shared one counter. `auth.PeerKey` now asks tailscaled (LocalAPI `whois`) for the real device, so each tailnet device has its own 10-failures-per-15-min budget.
 10. Possible later: a native photos app. The user's friend's iOS app talks only to Immich, so it needs either an Immich-compatible API subset in this server or a new provider in that app.
 
 ## Gotchas learned the hard way

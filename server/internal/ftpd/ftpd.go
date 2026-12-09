@@ -6,7 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"log"
-	"net"
+	"strings"
 
 	ftpserver "github.com/fclairamb/ftpserverlib"
 	"github.com/spf13/afero"
@@ -18,6 +18,7 @@ type Driver struct {
 	Addr      string
 	PasvStart int
 	PasvEnd   int
+	PublicIP  string // IP put in PASV replies; behind Tailscale userspace mode the control conn looks like 127.0.0.1
 	Root      string
 	Auth      *auth.Service
 }
@@ -27,17 +28,27 @@ func (d *Driver) GetSettings() (*ftpserver.Settings, error) {
 		ListenAddr:               d.Addr,
 		Banner:                   "M30 Cloud",
 		PassiveTransferPortRange: &ftpserver.PortRange{Start: d.PasvStart, End: d.PasvEnd},
-		DisableActiveMode:        true, // active mode makes the server dial out to arbitrary ports
+		PublicHost:               d.PublicIP, // empty = the control connection's local address
+		DisableActiveMode:        true,       // active mode makes the server dial out to arbitrary ports
 		IdleTimeout:              900,
 	}, nil
 }
 
-func (d *Driver) ClientConnected(cc ftpserver.ClientContext) (string, error) { return "M30 Cloud movies", nil }
-func (d *Driver) ClientDisconnected(cc ftpserver.ClientContext)              {}
+func (d *Driver) ClientConnected(cc ftpserver.ClientContext) (string, error) {
+	return "M30 Cloud movies", nil
+}
+
+// Logged so a failing client (VLC on a TV) shows how far it got: login, listing, or transfer.
+func (d *Driver) ClientDisconnected(cc ftpserver.ClientContext) {
+	log.Printf("ftp: session %d (%s) closed, last command %q", cc.ID(), cc.GetClientVersion(), cc.GetLastCommand())
+}
 
 func (d *Driver) AuthUser(cc ftpserver.ClientContext, user, pass string) (ftpserver.ClientDriver, error) {
-	ip, _, _ := net.SplitHostPort(cc.RemoteAddr().String())
+	ip := auth.PeerKey(cc.RemoteAddr().String())
 	if d.Auth.BasicLimited(ip, user, pass) == nil {
+		// Length and edge spaces only, never the password: tells "client sent nothing/garbled" from "wrong password".
+		log.Printf("ftp: session %d: login failed for %q from %s (password length %d, edge spaces %t)", cc.ID(), user, ip,
+			len(pass), strings.TrimSpace(pass) != pass)
 		return nil, errors.New("bad credentials")
 	}
 	return afero.NewReadOnlyFs(afero.NewBasePathFs(afero.NewOsFs(), d.Root)), nil

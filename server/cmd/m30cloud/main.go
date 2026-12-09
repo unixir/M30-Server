@@ -108,7 +108,7 @@ func main() {
 	go ph.Run(ctx)
 	go (&ftpd.Driver{
 		Addr: env("M30_FTP_ADDR", ":2121"), PasvStart: envInt("M30_FTP_PASV_START", 30000),
-		PasvEnd: envInt("M30_FTP_PASV_END", 30009), Root: movies, Auth: au,
+		PasvEnd: envInt("M30_FTP_PASV_END", 30009), PublicIP: os.Getenv("M30_FTP_PUBLIC_IP"), Root: movies, Auth: au,
 	}).Run()
 
 	srv := &http.Server{

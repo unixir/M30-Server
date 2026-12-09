@@ -7,7 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"net"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -114,6 +114,7 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	u := s.verify(c.Name, c.Password)
 	if u == nil {
 		s.limiter.fail(ip)
+		log.Printf("auth: web login failed for %q from %s", c.Name, ip)
 		httpx.Error(w, http.StatusUnauthorized, "wrong username or password")
 		return
 	}
@@ -346,13 +347,7 @@ func SameOrigin(r *http.Request) bool {
 
 func hashToken(t string) string { h := sha256.Sum256([]byte(t)); return hex.EncodeToString(h[:]) }
 
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
+func clientIP(r *http.Request) string { return PeerKey(r.RemoteAddr) }
 
 // ClientIP is exported for the WebDAV handler.
 func ClientIP(r *http.Request) string { return clientIP(r) }
