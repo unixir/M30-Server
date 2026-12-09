@@ -20,6 +20,7 @@ import (
 	"m30cloud/internal/auth"
 	"m30cloud/internal/drive"
 	"m30cloud/internal/ftpd"
+	"m30cloud/internal/jobhunter"
 	"m30cloud/internal/media"
 	"m30cloud/internal/photos"
 	"m30cloud/internal/store"
@@ -101,6 +102,7 @@ func main() {
 	ph.Routes(mux, noGuest)
 	md.Routes(mux, au.Require)
 	acc.Routes(mux, au.Require)
+	(&jobhunter.Service{Dir: os.Getenv("M30_JOBHUNTER_DIR")}).Routes(mux, au.Require) // admin panel for the job hunter daemon, off if unset
 	tm.Routes(mux, noGuest)
 	si.Routes(mux, noGuest)
 	mux.Handle("/dav/", davHandler(data, movies, au, acc, ph))

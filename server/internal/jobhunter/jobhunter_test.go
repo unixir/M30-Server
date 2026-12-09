@@ -1,0 +1,97 @@
+package jobhunter
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"m30cloud/internal/auth"
+)
+
+func setup(t *testing.T) (*Service, http.Handler, string) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"intervalHours":3,"scoreModel":"haiku","maxScoredPerRun":40}`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "status.json"), []byte(`{"lastSummary":"ok"}`), 0o644)
+	s := &Service{Dir: dir}
+	mux := http.NewServeMux()
+	s.Routes(mux, func(h http.Handler) http.Handler { // stand-in for Require: the user comes from a header
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u := &auth.User{ID: 1, Name: "x", Admin: r.Header.Get("X-Admin") == "1"}
+			h.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		})
+	})
+	return s, mux, dir
+}
+
+func do(h http.Handler, admin bool, method, url, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, url, strings.NewReader(body))
+	if admin {
+		r.Header.Set("X-Admin", "1")
+	}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, r)
+	return rr
+}
+
+const good = `{"intervalHours":6,"minMatch":75,"paused":false,"excludeContract":true,"titles":["Senior .NET"," "],"locations":["Remote","Pune"]}`
+
+func TestAdminOnly(t *testing.T) {
+	_, h, _ := setup(t)
+	for _, c := range [][2]string{{"GET", "/api/jobhunter"}, {"PUT", "/api/jobhunter/config"}, {"POST", "/api/jobhunter/run"}} {
+		if rr := do(h, false, c[0], c[1], good); rr.Code != 403 {
+			t.Errorf("non-admin %s %s: %d", c[0], c[1], rr.Code)
+		}
+	}
+}
+
+func TestChangeFrequencyKeepsOtherSettings(t *testing.T) {
+	_, h, dir := setup(t)
+	if rr := do(h, true, "PUT", "/api/jobhunter/config", good); rr.Code != 204 {
+		t.Fatalf("put: %d %s", rr.Code, rr.Body)
+	}
+	var m map[string]any
+	b, _ := os.ReadFile(filepath.Join(dir, "config.json"))
+	_ = json.Unmarshal(b, &m)
+	if m["intervalHours"] != float64(6) || m["minMatch"] != float64(75) || m["scoreModel"] != "haiku" || m["maxScoredPerRun"] != float64(40) {
+		t.Fatalf("config after save: %v", m)
+	}
+	if got := m["titles"].([]any); len(got) != 1 {
+		t.Fatalf("blank title kept: %v", got)
+	}
+	rr := do(h, true, "GET", "/api/jobhunter", "")
+	if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"lastSummary":"ok"`) || !strings.Contains(rr.Body.String(), `"intervalHours":6`) {
+		t.Fatalf("get: %s", rr.Body)
+	}
+}
+
+func TestValidationAndRunNow(t *testing.T) {
+	_, h, dir := setup(t)
+	for name, body := range map[string]string{
+		"zero hours":  strings.Replace(good, `"intervalHours":6`, `"intervalHours":0`, 1),
+		"too many":    strings.Replace(good, `"intervalHours":6`, `"intervalHours":99`, 1),
+		"bad match":   strings.Replace(good, `"minMatch":75`, `"minMatch":0`, 1),
+		"no location": strings.Replace(good, `"locations":["Remote","Pune"]`, `"locations":[]`, 1),
+	} {
+		if rr := do(h, true, "PUT", "/api/jobhunter/config", body); rr.Code != 400 {
+			t.Errorf("%s accepted: %d", name, rr.Code)
+		}
+	}
+	if rr := do(h, true, "POST", "/api/jobhunter/run", ""); rr.Code != 202 {
+		t.Fatalf("run: %d", rr.Code)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "run-now")); err != nil {
+		t.Fatal("run-now trigger not created")
+	}
+}
+
+func TestDisabledWithoutDir(t *testing.T) {
+	mux := http.NewServeMux()
+	(&Service{}).Routes(mux, func(h http.Handler) http.Handler { return h })
+	if rr := do(mux, true, "GET", "/api/jobhunter", ""); rr.Code != 404 {
+		t.Fatalf("feature should be off: %d", rr.Code)
+	}
+}

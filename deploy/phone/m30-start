@@ -7,6 +7,7 @@ mkdir -p /run/sshd /run/tailscale /srv/m30 /srv/tailscale
 export M30_ADDR=127.0.0.1:8080 M30_FTP_ADDR=127.0.0.1:2121
 export M30_MOVIES=/srv/m30/users/unixir/drive/Movies  # inside the Drive so it can be browsed there
 export M30_DATA=/srv/m30 TZ=Asia/Kolkata M30_MAX_ACTIVE_TORRENTS=2 M30_MIN_FREE_GB=5
+export M30_JOBHUNTER_DIR=/srv/jobhunter  # the admin panel edits the job hunter's config here
 while true; do
   pgrep -x sshd >/dev/null || /usr/sbin/sshd
   # Userspace networking: Android has no /dev/net/tun, and inbound tailnet traffic still reaches localhost.
@@ -21,6 +22,10 @@ while true; do
       [ -n "$M30_FTP_PUBLIC_IP" ] && break; sleep 5
     done
     M30_FTP_PUBLIC_IP=$M30_FTP_PUBLIC_IP /usr/local/bin/m30cloud >> /srv/m30cloud.log 2>&1 &
+  fi
+  # Job hunter (separate repo: JobHunter/deploy.sh installs it). Runs only once its binary is installed.
+  if [ -x /usr/local/bin/jobhunter ] && ! pgrep -x jobhunter >/dev/null; then
+    HOME=/root JH_DIR=/srv/jobhunter JH_OUT=/srv/m30/users/unixir/drive/Jobs /usr/local/bin/jobhunter daemon >> /srv/jobhunter.log 2>&1 &
   fi
   sleep 30
 done
