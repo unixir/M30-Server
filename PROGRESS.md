@@ -9,7 +9,7 @@
 - **Reachable only through Tailscale.** The app, FTP and sshd listen on `127.0.0.1`; a host firewall drops new inbound connections on Wi-Fi/mobile data. Tailscale runs in userspace-networking mode and hands tailnet traffic to localhost.
 - **The phone is rooted** (Magisk v25.2, stable) and every critical partition is backed up.
 - **Not yet confirmed: opening the web UI from another device over Tailscale.** The phone joined the tailnet as `m30`, but the S24 showed as offline when tested, so no device has reached the app that way yet. See "Next steps". If it truly fails, the planned fallback is Cloudflare (WARP / Zero Trust private network).
-- **Decisions made:** no Docker (the Go server is light enough), no custom kernel (it was only for Docker), no debloating (the phone is dedicated, an SD card of about 128 GB comes later), WebDAV backup apps are paid so uploads go through the web page.
+- **Decisions made:** no Docker (the Go server is light enough), no custom kernel (it was only for Docker), debloating was first skipped, then done on 2026-12-09 (see "Debloat" below); an SD card of about 128 GB comes later, WebDAV backup apps are paid so uploads go through the web page.
 
 ## The phone (facts)
 
@@ -63,6 +63,15 @@ All three scripts live in `deploy/phone/`. Ports: web + WebDAV `8080`, FTP `2121
 - **Waiting on the user:** `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token` on the PC) and the `MAIL_*` values in `/data/srv/jobhunter/.env`. Until the token exists the daemon does nothing and says so in Settings.
 - Admin panel: Settings > Job hunter (frequency, match %, titles, locations, pause, Run now). The daemon re-reads `config.json` every 30 s. Code: `server/internal/jobhunter`.
 - Update it with `JobHunter/deploy.sh` (never overwrites the phone's resume/config/.env).
+
+## Debloat (2026-12-09, reversible, survived a reboot)
+
+- `deploy/phone/debloat.sh 1|2|undo` (run as root; push to `/data/local/tmp` and `su -c 'sh ...'`). It uses `pm disable-user`, nothing is uninstalled, and every package it disables is recorded in `/data/srv/debloat-disabled.txt`; `sh debloat.sh undo` re-enables exactly those.
+- Stage 1 (85 apps): Facebook, Google consumer apps (YouTube, Gmail, Maps, Photos, Google app, Android Auto...), Samsung store/themes/pay/cloud/messaging/camera stickers/Device care etc. Stage 2 (6): Google Play services and the Play Store. 91 disabled in total.
+- Left alone on purpose: SystemUI, launcher, Settings, telephony/IMS, Knox/KG/SDHMS, Magisk, WebView, installer, permission controller, Chrome.
+- Measured: enabled packages 340 -> 250, about 500 MB more RAM free; Settings opens in about 340 ms before and after, so app launch was never the slow part. The servers, Wi-Fi and internet were checked after each stage and after a reboot.
+- The load average of about 9 is not real load: it is kernel threads (cpufreq governor, mmc, TrustZone) that always sit in uninterruptible wait; the CPU is mostly idle.
+- **LineageOS: not done and not recommended.** Flashing it erases `/data`, which holds the Debian chroot, the databases, movies and the Job Hunter; it would also mean a custom recovery, an unofficial build for this Exynos 7904 phone, and re-doing root (Magisk above v25.2 hangs this phone). That breaks the servers, which was the user's condition for not doing it.
 
 ## Done ✅
 
