@@ -29,7 +29,7 @@ func ticker(sym string) string {
 // fetchSeries reads two years of daily closes from Yahoo's public chart endpoint.
 // shortcut: unofficial endpoint, no key; if Yahoo blocks it, swap in another daily-close source here.
 func fetchSeries(ctx context.Context, c *http.Client, sym string) (Series, error) {
-	req, _ := http.NewRequestWithContext(ctx, "GET", "https://query1.finance.yahoo.com/v8/finance/chart/"+url.PathEscape(ticker(sym))+"?range=2y&interval=1d", nil)
+	req, _ := http.NewRequestWithContext(ctx, "GET", yahoo+"/v8/finance/chart/"+url.PathEscape(ticker(sym))+"?range=2y&interval=1d", nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0")
 	res, err := c.Do(req)
 	if err != nil {
@@ -126,4 +126,36 @@ func closeAfter(s Series, t int64) (float64, bool) {
 		}
 	}
 	return 0, false
+}
+
+var yahoo = "https://query1.finance.yahoo.com" // a var so tests can point it at a fake server
+
+// searchSymbol finds the exchange symbol for a company name ("tata motors" -> "TMPV"), preferring NSE, then BSE.
+func searchSymbol(ctx context.Context, c *http.Client, name string) (string, error) {
+	req, _ := http.NewRequestWithContext(ctx, "GET", yahoo+"/v1/finance/search?quotesCount=8&newsCount=0&q="+url.QueryEscape(strings.TrimSpace(name)), nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	res, err := c.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	var d struct {
+		Quotes []struct{ Symbol, Exchange, QuoteType string }
+	}
+	if err := json.NewDecoder(res.Body).Decode(&d); err != nil {
+		return "", err
+	}
+	bse := ""
+	for _, q := range d.Quotes {
+		if q.QuoteType != "EQUITY" {
+			continue
+		}
+		if q.Exchange == "NSI" {
+			return strings.TrimSuffix(q.Symbol, ".NS"), nil
+		}
+		if q.Exchange == "BSE" && bse == "" {
+			bse = q.Symbol
+		}
+	}
+	return bse, nil
 }

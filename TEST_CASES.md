@@ -123,7 +123,8 @@ Status column: filled in by the last run (see "Last run" at the end).
 |---|---|---|---|
 | STK-01 | Admin only | Non-admin or signed-out opens `/stocks` or `/api/stocks` | Redirect / 401 / 403 |
 | STK-02 | Save holdings | Enter RELIANCE 20 @ 1250, TCS 10 @ 3600; Save | "Saved"; each row shows price, worth, gain %, weight % |
-| STK-03 | Bad symbol refused | Save a symbol that does not trade (e.g. NOTREAL123, TATAMOTORS) | 400 "no price data (is the NSE symbol right?)"; nothing saved |
+| STK-03 | Names and bad symbols | Save "Reliance Industries", "tata motors", "Larsen & Toubro"; then "NOTREAL123"; then RELIANCE twice | Names saved as RELIANCE, TMPV, LT; unknown name: 400 "not found on NSE or BSE"; twice: 400 "is in the list twice" |
+| STK-03b | Edit goal on its tile | Tap the Monthly goal amount, type 7500, Enter | "Monthly goal saved"; tile and Settings show ₹7,500; Escape cancels |
 | STK-04 | Bad quantity refused | Quantity 0 or negative | 400, nothing saved |
 | STK-05 | Watchlist | Save INFY, SBIN | Chips show price and any signal; sell-type rules never fire on watchlist stocks |
 | STK-06 | Settings validation | Run times `7:00`, model `gpt`, effort `turbo`, goal `abc` | 400 with a clear message for each; no effort sent saves "off" |

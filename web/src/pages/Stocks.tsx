@@ -1,4 +1,4 @@
-import { Play, Plus, Save, Trash2, TrendingUp } from 'lucide-react'
+import { Pencil, Play, Plus, Save, Trash2, TrendingUp } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
@@ -28,9 +28,10 @@ export default function Stocks() {
       {error && <p className="mb-4 text-sm text-rose-300">{error}</p>}
       {data && (
         <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {[['Worth now', inr(data.total)], ['Invested', inr(data.invested)], ['Profit / loss', `${inr(pnl)} (${sign(data.invested ? (pnl / data.invested) * 100 : 0)})`], ['Monthly goal', inr(Number(data.target))]].map(([k, v]) => (
+          {[['Worth now', inr(data.total)], ['Invested', inr(data.invested)], ['Profit / loss', `${inr(pnl)} (${sign(data.invested ? (pnl / data.invested) * 100 : 0)})`]].map(([k, v]) => (
             <Card key={k} className="p-4"><div className="text-xs text-zinc-500">{k}</div><div className={cx('mt-1 text-lg font-semibold', k === 'Profit / loss' && (pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'))}>{v}</div></Card>
           ))}
+          <GoalTile data={data} reload={reload} />
         </div>
       )}
       <div className="grid gap-4 xl:grid-cols-2">
@@ -116,7 +117,7 @@ function HoldingsCard({ data, reload }: { data?: Data; reload: () => void }) {
     setBusy(true)
     try {
       await api('/api/stocks/holdings', { method: 'PUT', body: { holdings: rows.filter((r) => r.symbol.trim()).map((r) => ({ symbol: r.symbol, qty: Number(r.qty), avg: Number(r.avg) })) } })
-      await api('/api/stocks/watch', { method: 'PUT', body: { symbols: watch.split(/[\s,]+/).filter(Boolean) } })
+      await api('/api/stocks/watch', { method: 'PUT', body: { symbols: watch.split(/[,\n]+/).map((x) => x.trim()).filter(Boolean) } })
       toast('Saved'); reload()
     } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false) }
   }
@@ -124,7 +125,7 @@ function HoldingsCard({ data, reload }: { data?: Data; reload: () => void }) {
   return (
     <Card className="p-4 sm:p-6">
       <h2 className="mb-1 font-semibold">Your holdings</h2>
-      <p className="mb-3 text-xs text-zinc-500">NSE symbols as in Groww (e.g. RELIANCE, TCS; add .BO for BSE). Average buy price per share.</p>
+      <p className="mb-3 text-xs text-zinc-500">NSE symbol or company name as in Groww (e.g. RELIANCE or Tata Motors; add .BO for BSE). Average buy price per share.</p>
       <div className="space-y-2">
         {rows.map((r, i) => {
           const x = live.get(r.symbol.trim().toUpperCase())
@@ -150,7 +151,7 @@ function HoldingsCard({ data, reload }: { data?: Data; reload: () => void }) {
         })}
       </div>
       <Button className="mt-2" icon={<Plus className="size-4" />} onClick={() => setRows([...rows, { symbol: '', qty: '', avg: '' }])}>Add stock</Button>
-      <label className="mt-4 block text-sm text-zinc-400">Watchlist: stocks you would consider buying (comma separated)
+      <label className="mt-4 block text-sm text-zinc-400">Watchlist: stocks you would consider buying (symbols or names, comma separated)
         <textarea value={watch} onChange={(e) => setWatch(e.target.value.toUpperCase())} rows={2} className="mt-1 w-full rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-sm text-zinc-100 outline-none focus:border-violet-400/60" />
       </label>
       <div className="mt-1 flex flex-wrap gap-1.5 text-xs">
@@ -209,6 +210,35 @@ function SettingsCard({ data, reload }: { data?: Data; reload: () => void }) {
         <Button type="submit" variant="primary">Save</Button>
       </form>
       {data && <p className="mt-4 text-xs text-zinc-500">Claude use, last 30 days: {data.usage.calls} briefs · {Math.round((data.usage.input + data.usage.output) / 1000)}K tokens. A run with no new closing prices, or with no signal, does not call Claude at all. Higher effort and bigger models give more careful answers but use more of your Claude limit.{data.lastError && <span className="block text-rose-300">Last problem: {data.lastError}</span>}</p>}
+    </Card>
+  )
+}
+
+// The monthly goal, edited in place: tap the amount, type, Enter or tap away to save, Escape to cancel.
+function GoalTile({ data, reload }: { data: Data; reload: () => void }) {
+  const [edit, setEdit] = useState<string | null>(null)
+  const save = async () => {
+    if (edit === null) return
+    const v = edit.trim()
+    setEdit(null)
+    if (v === data.target) return
+    try {
+      await api('/api/stocks/settings', { method: 'PUT', body: { times: data.times, model: data.model, effort: data.effort, target: v } })
+      toast('Monthly goal saved'); reload()
+    } catch (e) { toast((e as Error).message, 'err') }
+  }
+  return (
+    <Card className="p-4">
+      <div className="flex items-center text-xs text-zinc-500">Monthly goal{edit === null && <Pencil className="ml-auto size-3.5" aria-hidden />}</div>
+      {edit === null ? (
+        <button type="button" onClick={() => setEdit(data.target)} aria-label={`Monthly goal ${inr(Number(data.target))}, tap to edit`} className="mt-1 cursor-pointer text-left text-lg font-semibold hover:text-violet-200">{inr(Number(data.target))}</button>
+      ) : (
+        <div className="mt-1 flex items-center gap-1 text-lg font-semibold">₹
+          <input autoFocus type="number" min={0} inputMode="numeric" aria-label="Monthly goal in rupees" value={edit} onChange={(e) => setEdit(e.target.value)} onBlur={save}
+            onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') setEdit(null) }}
+            className="w-full min-w-0 rounded-lg border border-violet-400/60 bg-white/[0.04] px-2 py-0.5 outline-none" />
+        </div>
+      )}
     </Card>
   )
 }

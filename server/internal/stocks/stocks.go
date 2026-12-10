@@ -193,6 +193,32 @@ func (s *Service) table(ctx context.Context) (rows []Row, all []Series, total fl
 
 var symRe = regexp.MustCompile(`^[A-Z0-9&_-]{1,20}(\.NS|\.BO)?$`)
 
+// resolve turns what the user typed, an NSE symbol or a company name as Groww shows it, into a symbol with prices.
+func (s *Service) resolve(ctx context.Context, typed string) (string, error) {
+	if sym := cleanSym(typed); symRe.MatchString(sym) {
+		if _, err := s.series(ctx, sym); err == nil {
+			return sym, nil
+		}
+	}
+	if s.client.Timeout == 0 {
+		s.client.Timeout = 20 * time.Second
+	}
+	var found string
+	for try := 0; try < 2 && found == ""; try++ { // Yahoo sometimes refuses a burst of requests: one retry
+		if try > 0 {
+			time.Sleep(time.Second)
+		}
+		found, _ = searchSymbol(ctx, &s.client, typed)
+	}
+	if found == "" {
+		return "", fmt.Errorf("%q not found on NSE or BSE. Try the symbol shown on the stock's page in Groww (e.g. RELIANCE)", strings.TrimSpace(typed))
+	}
+	if _, err := s.series(ctx, found); err != nil {
+		return "", fmt.Errorf("%q is %s, but its prices could not be loaded (%v); try saving again in a minute", strings.TrimSpace(typed), cleanSym(found), err)
+	}
+	return cleanSym(found), nil
+}
+
 func cleanSym(s string) string {
 	s = strings.ToUpper(strings.TrimSpace(s))
 	if strings.HasSuffix(s, ".NS") {
@@ -241,17 +267,18 @@ func (s *Service) putHoldings(w http.ResponseWriter, r *http.Request) {
 	seen := map[string]bool{}
 	for i := range in.Holdings {
 		h := &in.Holdings[i]
-		h.Symbol = cleanSym(h.Symbol)
-		if !symRe.MatchString(h.Symbol) || seen[h.Symbol] {
-			httpx.Error(w, 400, fmt.Sprintf("bad or repeated symbol %q", h.Symbol))
+		sym, err := s.resolve(r.Context(), h.Symbol)
+		if err != nil {
+			httpx.Error(w, 400, err.Error())
 			return
 		}
+		if seen[sym] {
+			httpx.Error(w, 400, fmt.Sprintf("%s is in the list twice", sym))
+			return
+		}
+		h.Symbol = sym
 		if h.Qty <= 0 || h.Qty > 1e7 || h.Avg < 0 || h.Avg > 1e7 || math.IsNaN(h.Qty+h.Avg) {
 			httpx.Error(w, 400, h.Symbol+": quantity must be above 0 and the buy price 0 or more")
-			return
-		}
-		if _, err := s.series(r.Context(), h.Symbol); err != nil {
-			httpx.Error(w, 400, err.Error())
 			return
 		}
 		seen[h.Symbol] = true
@@ -287,18 +314,15 @@ func (s *Service) putWatch(w http.ResponseWriter, r *http.Request) {
 	}
 	var clean []string
 	for _, x := range in.Symbols {
-		if x = cleanSym(x); x == "" {
+		if strings.TrimSpace(x) == "" {
 			continue
 		}
-		if !symRe.MatchString(x) {
-			httpx.Error(w, 400, fmt.Sprintf("bad symbol %q", x))
-			return
-		}
-		if _, err := s.series(r.Context(), x); err != nil {
+		sym, err := s.resolve(r.Context(), x)
+		if err != nil {
 			httpx.Error(w, 400, err.Error())
 			return
 		}
-		clean = append(clean, x)
+		clean = append(clean, sym)
 	}
 	tx, err := s.DB.Begin()
 	if err != nil {

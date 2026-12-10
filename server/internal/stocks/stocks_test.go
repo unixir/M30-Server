@@ -1,7 +1,11 @@
 package stocks
 
 import (
+	"context"
+	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -139,5 +143,35 @@ func TestCLIArgs(t *testing.T) {
 	}
 	if bad := strings.Join(cliArgs("haiku", "bogus"), " "); strings.Contains(bad, "--effort") {
 		t.Fatalf("unknown effort passed through: %s", bad)
+	}
+}
+
+func TestResolveNames(t *testing.T) {
+	closes := strings.TrimSuffix(strings.Repeat("100,", 40), ",")
+	ts := strings.TrimSuffix(strings.Repeat("1,", 40), ",")
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v8/finance/chart/TMPV.NS"), strings.HasPrefix(r.URL.Path, "/v8/finance/chart/INFY.NS"):
+			fmt.Fprintf(w, `{"chart":{"result":[{"timestamp":[%s],"indicators":{"quote":[{"close":[%s]}]}}]}}`, ts, closes)
+		case r.URL.Path == "/v1/finance/search" && r.URL.Query().Get("q") == "tata motors":
+			fmt.Fprint(w, `{"quotes":[{"symbol":"TMV","exchange":"NYQ","quoteType":"EQUITY"},{"symbol":"TMPV.NS","exchange":"NSI","quoteType":"EQUITY"}]}`)
+		case r.URL.Path == "/v1/finance/search":
+			fmt.Fprint(w, `{"quotes":[]}`)
+		default:
+			fmt.Fprint(w, `{"chart":{"result":null}}`)
+		}
+	}))
+	defer fake.Close()
+	old := yahoo
+	yahoo = fake.URL
+	defer func() { yahoo = old }()
+	s := &Service{}
+	for typed, want := range map[string]string{"infy": "INFY", " INFY.NS ": "INFY", "tata motors": "TMPV"} {
+		if got, err := s.resolve(context.Background(), typed); err != nil || got != want {
+			t.Fatalf("resolve(%q) = %q, %v; want %q", typed, got, err, want)
+		}
+	}
+	if _, err := s.resolve(context.Background(), "no such company"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("unknown name: %v", err)
 	}
 }
