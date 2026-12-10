@@ -61,7 +61,7 @@ export default function Movies() {
 
       <Card className="mb-6 flex flex-wrap items-center gap-4 p-5">
         <div className="rounded-2xl bg-gradient-to-br from-violet-500/30 to-cyan-500/30 p-3"><Tv className="size-6 text-cyan-200" /></div>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-56">
           <div className="font-medium">Watch on your TV with VLC</div>
           <div className="text-sm text-zinc-400">VLC → Browsing → <b>Add server</b> → FTP → <code className="text-violet-200">{ftp}</code> · user <b className="text-zinc-200">{user.name}</b></div>
         </div>
@@ -104,18 +104,20 @@ export default function Movies() {
                     <span className="rounded-full bg-white/90 p-3 text-black"><Play className="size-5" fill="black" /></span>
                   </span>
                 </button>
-                <div className="flex items-start gap-2 p-3">
+                <div className="flex flex-col gap-1 p-3 sm:flex-row sm:items-start sm:gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="line-clamp-2 text-sm font-medium leading-snug" title={m.path}>{m.name}</div>
                     <div className="text-xs text-zinc-500">{bytes(m.size)} · {date(m.mtime)}</div>
                   </div>
-                  <IconButton label="Copy VLC link" onClick={() => copyLink(m)}><Copy className="size-4" /></IconButton>
+                  <div className="-ml-2 flex sm:ml-0">{/* under the title on phones, so the title keeps the width */}
+                    <IconButton label="Copy VLC link" onClick={() => copyLink(m)}><Copy className="size-4" /></IconButton>
                   {m.write && (
                     <IconButton label="Delete movie" className="hover:text-rose-300" onClick={async () => {
                       if (!confirm(`Delete “${m.name}” from the server? This cannot be undone.`)) return
                       try { await api('/api/movies/delete', { body: { path: m.path } }); toast('Deleted'); reload() } catch (e) { toast((e as Error).message, 'err') }
                     }}><Trash2 className="size-4" /></IconButton>
                   )}
+                  </div>
                 </div>
               </Card>
             </motion.div>

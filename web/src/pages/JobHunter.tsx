@@ -61,7 +61,7 @@ function JobsList() {
 
 // One job: what the hunter knows, the posting link, and the files it prepared in Drive > Jobs > <folder>.
 function JobDetails({ j }: { j: Job }) {
-  const dir = j.Folder ? `Jobs/${j.Folder}` : null
+  const dir = j.Folder ? `drive/Jobs/${j.Folder}` : null // drive paths start at the user home (drive/, photos/)
   const { data: files, error } = useApi<Entry[]>(dir && `/api/files?path=${encodeURIComponent(dir)}`)
   const row = (k: string, v: string | number) => v !== '' && <div className="flex gap-3"><dt className="w-24 shrink-0 text-zinc-500">{k}</dt><dd className="min-w-0 break-words text-zinc-200">{v}</dd></div>
   return (
