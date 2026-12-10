@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react'
-import { Briefcase, CheckCircle2, Cloud, Command, Film, FolderOpen, Image, LayoutDashboard, LogOut, Magnet, MoreHorizontal, Search, Settings as Cog, TriangleAlert, X } from 'lucide-react'
+import { Briefcase, CheckCircle2, Cloud, Command, Film, FolderOpen, Image, LayoutDashboard, LogOut, Magnet, MoreHorizontal, Search, Settings as Cog, TrendingUp, TriangleAlert, X } from 'lucide-react'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { cx, Progress, Spinner, Toaster } from './components/ui'
@@ -11,6 +11,7 @@ import Login from './pages/Login'
 import Movies from './pages/Movies'
 import Photos from './pages/Photos'
 import Settings from './pages/Settings'
+import Stocks from './pages/Stocks'
 import Torrents from './pages/Torrents'
 
 const UserCtx = createContext<{ user: User; logout: () => void } | null>(null)
@@ -23,6 +24,7 @@ const NAV = [
   { to: '/movies', label: 'Movies', icon: Film },
   { to: '/torrents', label: 'Torrents', icon: Magnet },
   { to: '/jobs', label: 'Job Hunter', icon: Briefcase, admin: true },
+  { to: '/stocks', label: 'Stocks', icon: TrendingUp, admin: true },
   { to: '/settings', label: 'Settings', icon: Cog },
 ]
 
@@ -134,6 +136,7 @@ function Shell() {
               <Route path="/movies" element={<Movies />} />
               <Route path="/torrents" element={only(<Torrents />)} />
               <Route path="/jobs" element={only(<JobHunter />)} />
+              <Route path="/stocks" element={only(<Stocks />)} />
               <Route path="/settings" element={<Settings />} />
             </Routes>
           </motion.div>

@@ -117,6 +117,24 @@ Status column: filled in by the last run (see "Last run" at the end).
 | JOB-11 | Feature off | `M30_JOBHUNTER_DIR` unset | `/api/jobhunter` 404; page shows an error, no crash |
 | JOB-12 | Location honesty (daemon, A) | Description ends with "Location: ... Office Hyderabad" | Scorer gets the end of the text (`TestBriefKeepsTheEnd`); job not tagged remote |
 
+## 8b. Stocks (admin)
+
+| ID | Case | Steps | Expected |
+|---|---|---|---|
+| STK-01 | Admin only | Non-admin or signed-out opens `/stocks` or `/api/stocks` | Redirect / 401 / 403 |
+| STK-02 | Save holdings | Enter RELIANCE 20 @ 1250, TCS 10 @ 3600; Save | "Saved"; each row shows price, worth, gain %, weight % |
+| STK-03 | Bad symbol refused | Save a symbol that does not trade (e.g. NOTREAL123, TATAMOTORS) | 400 "no price data (is the NSE symbol right?)"; nothing saved |
+| STK-04 | Bad quantity refused | Quantity 0 or negative | 400, nothing saved |
+| STK-05 | Watchlist | Save INFY, SBIN | Chips show price and any signal; sell-type rules never fire on watchlist stocks |
+| STK-06 | Settings validation | Run times `7:00`, model `gpt`, effort `turbo`, goal `abc` | 400 with a clear message for each; no effort sent saves "off" |
+| STK-06b | Model and effort | Pick Sonnet + Medium; Save; reload | Both stay selected; the next brief uses them |
+| STK-07 | Run now | Press Run now | Within about a minute: summary plus one verdict per signal, share counts, measured hit rate vs chance |
+| STK-08 | No token | Run with no `CLAUDE_CODE_OAUTH_TOKEN` in the job hunter `.env` | Brief shows "no Claude token…" |
+| STK-09 | Sell is capped | Claude asks to sell more shares than held | Quantity capped to the holding (unit test) |
+| STK-10 | No new data, no call | Scheduled run with the same closes and holdings as the last brief | No new brief, no tokens used |
+| STK-11 | Scorecard | 4 weeks after a buy/sell verdict | Live record under "How often each signal was right" counts it right or wrong |
+| STK-12 | Phone layout | 375 px wide | Symbols like HDFCBANK fit; losses show as -₹… |
+
 ## 9. WebDAV and FTP
 
 | ID | Case | Steps | Expected |
@@ -158,4 +176,5 @@ Then open http://localhost:8080 and create a throwaway admin on the setup screen
   - Phone: movie titles were cut to about 3 letters by the two icons; icons now sit under the title.
   - Phone: the "Watch on your TV with VLC" card squeezed its text into a narrow column; the button now wraps below.
 - **Notes, not bugs:** DRV-11 `../../` is clamped to the user home (safe). Movies without a poster log a 404 for the poster (placeholder shows). Photo thumbnails (PHO-02) need `vipsthumbnail`, present on the phone, not on the PC, so they were not checked locally.
+- **Stocks (added the same day):** STK-01..08 and 12 pass locally, including a real Claude brief (about 2.8K tokens); STK-09 by unit test. STK-10 needs two scheduled runs and STK-11 needs 4 weeks.
 - **Not run (need real devices or long runs):** TOR-05..07 (real downloads), PHO-04 (upload from the page), FTP-03/04, MOV-04 in VLC, MOV-12, SEC-06, JOB-09/11. MOV-12 was measured on the TV on 2026-12-09.

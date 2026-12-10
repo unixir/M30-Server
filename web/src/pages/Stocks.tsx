@@ -1,0 +1,214 @@
+import { Play, Plus, Save, Trash2, TrendingUp } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Navigate } from 'react-router-dom'
+import { useUser } from '../App'
+import { Button, Card, cx, Empty, IconButton, Input, PageHeader, toast } from '../components/ui'
+import { api, useApi } from '../lib/api'
+
+type Signal = { symbol: string; rule: string; action: string }
+type Row = { symbol: string; qty: number; avg: number; Price: number; Chg1d: number; Chg1m: number; RSI: number; value: number; gain: number; weight: number; held: boolean; error?: string; signals: Signal[] | null }
+type Rule = { rule: string; action: string; desc: string; n: number; rate: number; base: number; liveN: number; liveHits: number; liveRate: number }
+type Data = { rows: Row[]; total: number; invested: number; running: boolean; lastError: string; times: string; model: string; effort: string; target: string; rules: Rule[]; usage: { calls: number; input: number; output: number } }
+type Verdict = { symbol: string; action: string; qty: number; why: string; rule?: string; rate: number; n: number; base: number; liveN: number; liveRate: number; price: number }
+type Brief = { at: string; slot: string; summary: string; verdicts: Verdict[]; total: number; tokensIn: number; tokensOut: number; error?: string }
+
+const inr = (v: number) => (v < 0 ? '-₹' : '₹') + Math.abs(Math.round(v)).toLocaleString('en-IN')
+const sign = (v: number) => (v >= 0 ? '+' : '') + v.toFixed(1) + '%'
+const tone = (a: string) => (a === 'sell' || a === 'trim' ? 'bg-rose-500/20 text-rose-200' : a === 'buy' || a === 'add' ? 'bg-emerald-500/20 text-emerald-200' : 'bg-white/10 text-zinc-300')
+
+export default function Stocks() {
+  const { user } = useUser()
+  const { data, error, reload } = useApi<Data>(user.admin ? '/api/stocks' : null, 60000)
+  const briefs = useApi<Brief[]>(user.admin ? '/api/stocks/briefs' : null, 60000)
+  if (!user.admin) return <Navigate to="/" replace />
+  const pnl = data ? data.total - data.invested : 0
+  return (
+    <div>
+      <PageHeader title="Stocks" subtitle="Your analyst: runs at the times you set, says what to sell and buy, and shows how often each signal was right. Not financial advice." />
+      {error && <p className="mb-4 text-sm text-rose-300">{error}</p>}
+      {data && (
+        <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {[['Worth now', inr(data.total)], ['Invested', inr(data.invested)], ['Profit / loss', `${inr(pnl)} (${sign(data.invested ? (pnl / data.invested) * 100 : 0)})`], ['Monthly goal', inr(Number(data.target))]].map(([k, v]) => (
+            <Card key={k} className="p-4"><div className="text-xs text-zinc-500">{k}</div><div className={cx('mt-1 text-lg font-semibold', k === 'Profit / loss' && (pnl >= 0 ? 'text-emerald-300' : 'text-rose-300'))}>{v}</div></Card>
+          ))}
+        </div>
+      )}
+      <div className="grid gap-4 xl:grid-cols-2">
+        <BriefCard data={data} briefs={briefs.data} reload={() => { reload(); briefs.reload() }} />
+        <HoldingsCard data={data} reload={reload} />
+        <ScoreCard rules={data?.rules} />
+        <SettingsCard data={data} reload={reload} />
+      </div>
+    </div>
+  )
+}
+
+function VerdictRow({ v }: { v: Verdict }) {
+  const word = { sell: 'Sell', trim: 'Sell', add: 'Buy', buy: 'Buy', hold: 'Hold' }[v.action] ?? v.action
+  return (
+    <li className="rounded-2xl bg-white/[0.04] p-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={cx('rounded-full px-2 py-0.5 text-xs font-semibold uppercase', tone(v.action))}>{v.action}</span>
+        <b>{v.symbol}</b>
+        {v.qty > 0 && <span className="text-zinc-300">{word} {v.qty} share{v.qty > 1 ? 's' : ''} at about {inr(v.price)} ({inr(v.qty * v.price)})</span>}
+      </div>
+      {v.why && <div className="mt-1 text-zinc-400">{v.why}</div>}
+      {v.rule && (
+        <div className="mt-1 text-xs text-zinc-500">
+          Signal “{v.rule}”: right <b className="text-zinc-300">{v.n ? `${Math.round(v.rate)}%` : '?'}</b> of {v.n} past cases after 4 weeks (chance: {Math.round(v.base)}%)
+          {v.liveN > 0 ? ` · your live record ${Math.round(v.liveRate)}% of ${v.liveN}` : ' · live record: none yet'}
+        </div>
+      )}
+    </li>
+  )
+}
+
+function BriefCard({ data, briefs, reload }: { data?: Data; briefs?: Brief[]; reload: () => void }) {
+  const last = briefs?.[0]
+  return (
+    <Card className="p-6 xl:col-span-2">
+      <div className="mb-3 flex items-center gap-2">
+        <h2 className="flex items-center gap-2 font-semibold"><span className="rounded-xl bg-violet-500/15 p-1.5 text-violet-300"><TrendingUp className="size-4" /></span>Latest brief</h2>
+        <Button className="ml-auto" icon={<Play className="size-4" />} loading={data?.running} onClick={async () => { try { await api('/api/stocks/run', { method: 'POST', body: {} }); toast('Analysing… the brief appears in about a minute'); setTimeout(reload, 45000) } catch (e) { toast((e as Error).message, 'err') } }}>Run now</Button>
+      </div>
+      {!last ? (
+        <Empty icon={<TrendingUp className="size-8" />} title="No brief yet">Add your holdings below, then press “Run now”. After that it runs by itself at {data?.times ?? 'the set times'}.</Empty>
+      ) : (
+        <div className="space-y-3">
+          <div className="text-xs text-zinc-500">{new Date(last.at).toLocaleString()} · {last.slot === 'manual' ? 'run by hand' : `scheduled ${last.slot}`}{last.tokensIn > 0 && ` · ${last.tokensIn + last.tokensOut} tokens`}</div>
+          {last.error && <p className="text-sm text-rose-300">{last.error}</p>}
+          {last.summary && <p className="text-sm leading-relaxed text-zinc-200">{last.summary}</p>}
+          <ul className="space-y-2">{last.verdicts?.map((v) => <VerdictRow key={v.symbol} v={v} />)}</ul>
+        </div>
+      )}
+      {briefs && briefs.length > 1 && (
+        <details className="mt-4 rounded-2xl bg-white/[0.04] p-3 text-sm">
+          <summary className="cursor-pointer text-zinc-300">Earlier briefs ({briefs.length - 1})</summary>
+          <div className="mt-3 max-h-96 space-y-3 overflow-auto">
+            {briefs.slice(1).map((b) => (
+              <div key={b.at} className="rounded-xl bg-black/20 p-3">
+                <div className="text-xs text-zinc-500">{new Date(b.at).toLocaleString()} · {inr(b.total)}</div>
+                {b.error ? <p className="text-rose-300">{b.error}</p> : <p className="text-zinc-300">{b.summary}</p>}
+                <div className="mt-1 flex flex-wrap gap-1.5">{b.verdicts?.filter((v) => v.action !== 'hold').map((v) => <span key={v.symbol} className={cx('rounded-full px-2 py-0.5 text-[11px]', tone(v.action))}>{v.action} {v.qty || ''} {v.symbol}</span>)}</div>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+    </Card>
+  )
+}
+
+type Edit = { symbol: string; qty: string; avg: string }
+
+function HoldingsCard({ data, reload }: { data?: Data; reload: () => void }) {
+  const [rows, setRows] = useState<Edit[]>([])
+  const [watch, setWatch] = useState('')
+  const [busy, setBusy] = useState(false)
+  const loaded = !!data
+  useEffect(() => {
+    if (!data) return
+    setRows(data.rows.filter((r) => r.held).map((r) => ({ symbol: r.symbol, qty: String(r.qty), avg: String(r.avg) })))
+    setWatch(data.rows.filter((r) => !r.held).map((r) => r.symbol).join(', '))
+  }, [loaded]) // eslint-disable-line react-hooks/exhaustive-deps -- fill the form once; later polls must not wipe edits
+  const set = (i: number, k: keyof Edit, v: string) => setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)))
+  const save = async () => {
+    setBusy(true)
+    try {
+      await api('/api/stocks/holdings', { method: 'PUT', body: { holdings: rows.filter((r) => r.symbol.trim()).map((r) => ({ symbol: r.symbol, qty: Number(r.qty), avg: Number(r.avg) })) } })
+      await api('/api/stocks/watch', { method: 'PUT', body: { symbols: watch.split(/[\s,]+/).filter(Boolean) } })
+      toast('Saved'); reload()
+    } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false) }
+  }
+  const live = new Map(data?.rows.map((r) => [r.symbol, r]))
+  return (
+    <Card className="p-4 sm:p-6">
+      <h2 className="mb-1 font-semibold">Your holdings</h2>
+      <p className="mb-3 text-xs text-zinc-500">NSE symbols as in Groww (e.g. RELIANCE, TCS; add .BO for BSE). Average buy price per share.</p>
+      <div className="space-y-2">
+        {rows.map((r, i) => {
+          const x = live.get(r.symbol.trim().toUpperCase())
+          return (
+            <div key={i} className="rounded-2xl bg-white/[0.04] p-2">
+              <div className="flex gap-2">
+                <Input aria-label="Symbol" placeholder="SYMBOL" value={r.symbol} onChange={(e) => set(i, 'symbol', e.target.value.toUpperCase())} className="min-w-0 flex-[5]" />
+                <Input aria-label="Quantity" placeholder="Qty" type="number" min={0} step="any" value={r.qty} onChange={(e) => set(i, 'qty', e.target.value)} className="min-w-0 flex-[2]" />
+                <Input aria-label="Average buy price" placeholder="Avg ₹" type="number" min={0} step="any" value={r.avg} onChange={(e) => set(i, 'avg', e.target.value)} className="min-w-0 flex-[2]" />
+                <IconButton label={`Remove ${r.symbol || 'row'}`} onClick={() => setRows(rows.filter((_, j) => j !== i))}><Trash2 className="size-4" /></IconButton>
+              </div>
+              {x && x.held && (x.error ? <div className="px-1 pt-1 text-xs text-rose-300">{x.error}</div> : (
+                <div className="flex flex-wrap gap-x-3 px-1 pt-1 text-xs text-zinc-400">
+                  <span>{inr(x.Price)} <span className={x.Chg1d >= 0 ? 'text-emerald-300' : 'text-rose-300'}>{sign(x.Chg1d)}</span></span>
+                  <span>worth {inr(x.value)}</span>
+                  <span className={x.gain >= 0 ? 'text-emerald-300' : 'text-rose-300'}>{sign(x.gain)}</span>
+                  <span>{x.weight.toFixed(0)}% of portfolio</span>
+                  {x.signals?.map((g) => <span key={g.rule} className={cx('rounded-full px-1.5', tone(g.action))}>{g.rule}</span>)}
+                </div>
+              ))}
+            </div>
+          )
+        })}
+      </div>
+      <Button className="mt-2" icon={<Plus className="size-4" />} onClick={() => setRows([...rows, { symbol: '', qty: '', avg: '' }])}>Add stock</Button>
+      <label className="mt-4 block text-sm text-zinc-400">Watchlist: stocks you would consider buying (comma separated)
+        <textarea value={watch} onChange={(e) => setWatch(e.target.value.toUpperCase())} rows={2} className="mt-1 w-full rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-sm text-zinc-100 outline-none focus:border-violet-400/60" />
+      </label>
+      <div className="mt-1 flex flex-wrap gap-1.5 text-xs">
+        {data?.rows.filter((r) => !r.held).map((r) => <span key={r.symbol} className="rounded-full bg-white/10 px-2 py-0.5 text-zinc-300">{r.symbol} {r.error ? '⚠' : inr(r.Price)} {r.signals?.map((g) => g.rule).join(', ')}</span>)}
+      </div>
+      <Button className="mt-3" variant="primary" icon={<Save className="size-4" />} loading={busy} onClick={save}>Save holdings and watchlist</Button>
+    </Card>
+  )
+}
+
+function ScoreCard({ rules }: { rules?: Rule[] }) {
+  return (
+    <Card className="p-6">
+      <h2 className="mb-1 font-semibold">How often each signal was right</h2>
+      <p className="mb-3 text-xs text-zinc-500">Judged 4 weeks after the signal. “Past” replays the last two years of your stocks; “live” counts this app's own verdicts. A signal is only worth following when it beats chance.</p>
+      <ul className="space-y-2 text-sm">
+        {rules?.map((r) => (
+          <li key={r.rule} className="rounded-2xl bg-white/[0.04] p-3">
+            <div className="flex items-center gap-2"><span className={cx('rounded-full px-2 py-0.5 text-[11px] uppercase', tone(r.action))}>{r.action}</span><b>{r.rule}</b>
+              {r.n > 0 && <span className={cx('ml-auto text-xs', r.rate > r.base + 3 ? 'text-emerald-300' : 'text-zinc-400')}>{Math.round(r.rate)}% vs {Math.round(r.base)}% chance</span>}
+            </div>
+            <div className="mt-1 text-xs text-zinc-500">{r.desc} · past: {r.n ? `${r.n} cases` : 'not testable (depends on your holding)'} · live: {r.liveN ? `${r.liveHits}/${r.liveN} right` : 'none judged yet'}</div>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  )
+}
+
+function SettingsCard({ data, reload }: { data?: Data; reload: () => void }) {
+  const [f, setF] = useState({ times: '', model: 'haiku', effort: 'off', target: '' })
+  useEffect(() => { if (data) setF({ times: data.times, model: data.model, effort: data.effort, target: data.target }) }, [data?.times, data?.model, data?.effort, data?.target]) // eslint-disable-line react-hooks/exhaustive-deps
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault()
+    try { await api('/api/stocks/settings', { method: 'PUT', body: f }); toast('Settings saved'); reload() } catch (err) { toast((err as Error).message, 'err') }
+  }
+  return (
+    <Card className="p-6">
+      <h2 className="mb-3 font-semibold">Settings</h2>
+      <form onSubmit={save} className="space-y-3">
+        <label className="block text-sm text-zinc-400">Run at (24-hour, comma separated)<Input value={f.times} onChange={(e) => setF({ ...f, times: e.target.value })} placeholder="07:00, 23:30" /></label>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block text-sm text-zinc-400">Model
+            <select value={f.model} onChange={(e) => setF({ ...f, model: e.target.value })} className="mt-1 h-10 w-full rounded-2xl border border-white/10 bg-zinc-900 px-3 text-sm text-zinc-100">
+              <option value="haiku">Haiku (cheapest)</option><option value="sonnet">Sonnet (more careful)</option><option value="opus">Opus (most careful, uses the most of your limit)</option>
+            </select>
+          </label>
+          <label className="block text-sm text-zinc-400">Effort
+            <select value={f.effort} onChange={(e) => setF({ ...f, effort: e.target.value })} className="mt-1 h-10 w-full rounded-2xl border border-white/10 bg-zinc-900 px-3 text-sm text-zinc-100">
+              <option value="off">Off: no thinking (cheapest)</option>
+              {['low', 'medium', 'high', 'xhigh', 'max'].map((e) => <option key={e} value={e}>{e === 'xhigh' ? 'Extra high' : e[0].toUpperCase() + e.slice(1)}</option>)}
+            </select>
+          </label>
+          <label className="block text-sm text-zinc-400 sm:col-span-2">Monthly goal (₹)<Input type="number" min={0} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} /></label>
+        </div>
+        <Button type="submit" variant="primary">Save</Button>
+      </form>
+      {data && <p className="mt-4 text-xs text-zinc-500">Claude use, last 30 days: {data.usage.calls} briefs · {Math.round((data.usage.input + data.usage.output) / 1000)}K tokens. A run with no new closing prices, or with no signal, does not call Claude at all. Higher effort and bigger models give more careful answers but use more of your Claude limit.{data.lastError && <span className="block text-rose-300">Last problem: {data.lastError}</span>}</p>}
+    </Card>
+  )
+}

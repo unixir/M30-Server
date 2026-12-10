@@ -24,6 +24,7 @@ import (
 	"m30cloud/internal/media"
 	"m30cloud/internal/photos"
 	"m30cloud/internal/store"
+	"m30cloud/internal/stocks"
 	"m30cloud/internal/sysinfo"
 	"m30cloud/internal/torrent"
 	"m30cloud/internal/webui"
@@ -104,6 +105,8 @@ func main() {
 	acc.Routes(mux, au.Require)
 	(&jobhunter.Service{Dir: os.Getenv("M30_JOBHUNTER_DIR")}).Routes(mux, au.Require) // admin panel for the job hunter daemon, off if unset
 	tm.Routes(mux, noGuest)
+	st := &stocks.Service{DB: db, Work: filepath.Join(data, "stocks-work"), JobHunterDir: os.Getenv("M30_JOBHUNTER_DIR")} // admin-only stock analyst
+	st.Routes(mux, au.Require)
 	si.Routes(mux, noGuest)
 	mux.Handle("/dav/", davHandler(data, movies, au, acc, ph))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
@@ -112,6 +115,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go ph.Run(ctx)
+	go st.Start(ctx)
 	go (&ftpd.Driver{
 		Addr: env("M30_FTP_ADDR", ":2121"), PasvStart: envInt("M30_FTP_PASV_START", 30000),
 		PasvEnd: envInt("M30_FTP_PASV_END", 30009), PublicIP: os.Getenv("M30_FTP_PUBLIC_IP"), Root: movies, Auth: au, Acc: acc,

@@ -1,0 +1,143 @@
+package stocks
+
+import (
+	"math"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"m30cloud/internal/store"
+)
+
+func line(n int, start, step float64) Series {
+	var s Series
+	for i := 0; i < n; i++ {
+		s.T = append(s.T, int64(i)*86400)
+		s.C = append(s.C, start+step*float64(i))
+	}
+	return s
+}
+
+func TestIndicators(t *testing.T) {
+	c := []float64{1, 2, 3, 4, 5}
+	if sma(c, 5, 4) != 3 || sma(c, 6, 4) != 0 {
+		t.Fatal("sma")
+	}
+	up := line(30, 100, 1)
+	if r := rsi(up.C, 29); r != 100 {
+		t.Fatalf("rsi of a straight rise = %v, want 100", r)
+	}
+	down := line(30, 100, -1)
+	if r := rsi(down.C, 29); r != 0 {
+		t.Fatalf("rsi of a straight fall = %v, want 0", r)
+	}
+	m := metrics(line(260, 100, 1))
+	if m.Price != 359 || math.Abs(m.Chg1d-pct(359, 358)) > 1e-9 || m.Drawdown != 0 || m.SMA200 == 0 {
+		t.Fatalf("metrics %+v", m)
+	}
+	if ticker("reliance") != "RELIANCE.NS" || ticker("TCS.BO") != "TCS.BO" {
+		t.Fatal("ticker")
+	}
+}
+
+func TestSignalsAndBacktest(t *testing.T) {
+	// Steady rise: overbought fires (RSI 100), and in a rise "trim" is wrong, so its hit rate must be 0.
+	up := line(400, 100, 1)
+	sig := signals("UP", up, true, 30, 50)
+	names := []string{}
+	for _, g := range sig {
+		names = append(names, g.Rule)
+	}
+	if got := strings.Join(names, ","); got != "overbought,take-profit,too-concentrated" {
+		t.Fatalf("signals = %s", got)
+	}
+	if w := signals("UP", up, false, 0, 0); len(w) != 0 {
+		t.Fatalf("watchlist stock got sell-type signals: %+v", w)
+	}
+	bt := backtest([]Series{up})
+	if st := bt["overbought"]; st.N == 0 || st.Rate != 0 || st.Base != 0 {
+		t.Fatalf("overbought on a rise: %+v", st)
+	}
+	// Steady fall: downtrend "sell" is always right.
+	if st := backtest([]Series{line(400, 1000, -1)})["downtrend"]; st.N == 0 || st.Rate != 100 {
+		t.Fatalf("downtrend on a fall: %+v", st)
+	}
+}
+
+func TestParseRecordAndScore(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := &Service{DB: db}
+	rows := []Row{
+		{Holding: Holding{Symbol: "AAA", Qty: 10, Avg: 100}, Metrics: Metrics{Price: 150}, Held: true},
+		{Holding: Holding{Symbol: "WWW"}, Metrics: Metrics{Price: 50}},
+	}
+	sigs := []Signal{{"AAA", "overbought", "trim"}, {"WWW", "dip-in-uptrend", "buy"}}
+	live := map[string]RuleView{"overbought": {Stat: Stat{N: 40, Rate: 55, Base: 45}}, "dip-in-uptrend": {Stat: Stat{N: 12, Rate: 60, Base: 55}}}
+	ans := "Sure:\n```json\n" + `{"summary":"Trim AAA.","verdicts":[{"s":"aaa","a":"sell","q":25,"why":"hot"},{"s":"WWW","a":"sell","q":3,"why":"x"},{"s":"WWW.NS","a":"buy","q":4,"why":"dip"},{"s":"ZZZ","a":"buy","q":1,"why":"?"}]}` + "\n```"
+	b := Brief{At: time.Now()}
+	if err := s.parse(&b, ans, rows, sigs, live); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Verdicts) != 2 {
+		t.Fatalf("verdicts %+v (selling an unowned stock and unknown symbols must be dropped)", b.Verdicts)
+	}
+	v := b.Verdicts[0]
+	if v.Symbol != "AAA" || v.Qty != 10 || v.Rule != "overbought" || v.Rate != 55 || v.N != 40 {
+		t.Fatalf("sell verdict %+v: qty capped at holding, measured rate attached", v)
+	}
+	if w := b.Verdicts[1]; w.Action != "buy" || w.Qty != 4 || w.Rate != 60 {
+		t.Fatalf("buy verdict %+v", w)
+	}
+	s.record(b)
+	s.record(b) // same week: no duplicate
+	var n int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM stock_calls`).Scan(&n)
+	if n != 2 {
+		t.Fatalf("calls recorded = %d, want 2", n)
+	}
+	// A trim that was followed by a fall counts as right on the live scorecard.
+	_, _ = db.Exec(`UPDATE stock_calls SET ret4w=-3 WHERE symbol='AAA'`)
+	for _, r := range s.ruleStats(nil) {
+		if r.Rule == "overbought" && (r.LiveN != 1 || r.LiveHits != 1) {
+			t.Fatalf("live stat %+v", r)
+		}
+	}
+	if err := s.parse(&Brief{}, "no json here", rows, sigs, live); err == nil {
+		t.Fatal("garbage answer accepted")
+	}
+}
+
+func TestPromptIsCompact(t *testing.T) {
+	db, _ := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	defer db.Close()
+	s := &Service{DB: db}
+	var rows []Row
+	var sigs []Signal
+	for _, sym := range []string{"A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10"} {
+		rows = append(rows, Row{Holding: Holding{Symbol: sym, Qty: 5, Avg: 100}, Metrics: Metrics{Price: 110, SMA50: 100, SMA200: 90}, Held: true})
+		sigs = append(sigs, Signal{sym, "overbought", "trim"})
+	}
+	p := s.prompt(rows, sigs, map[string]RuleView{}, 115000)
+	if len(p) > 3000 { // ~750 tokens for 10 stocks with signals
+		t.Fatalf("prompt is %d chars", len(p))
+	}
+}
+
+func TestCLIArgs(t *testing.T) {
+	off := strings.Join(cliArgs("haiku", "off"), " ")
+	if !strings.Contains(off, "--model haiku") || !strings.Contains(off, `"alwaysThinkingEnabled":false`) || strings.Contains(off, "--effort") {
+		t.Fatalf("off: %s", off)
+	}
+	hi := strings.Join(cliArgs("opus", "high"), " ")
+	if !strings.Contains(hi, "--model opus") || !strings.Contains(hi, "--effort high") || strings.Contains(hi, "alwaysThinking") {
+		t.Fatalf("high: %s", hi)
+	}
+	if bad := strings.Join(cliArgs("haiku", "bogus"), " "); strings.Contains(bad, "--effort") {
+		t.Fatalf("unknown effort passed through: %s", bad)
+	}
+}
