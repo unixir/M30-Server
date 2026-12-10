@@ -1,9 +1,9 @@
-import { Briefcase, ExternalLink, Mail, Mailbox, Play } from 'lucide-react'
+import { Briefcase, Download, ExternalLink, FileText, Mail, Mailbox, Play } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
-import { Button, Card, Empty, Input, PageHeader, toast } from '../components/ui'
-import { api, useApi } from '../lib/api'
+import { Button, Card, Empty, Input, Modal, PageHeader, toast } from '../components/ui'
+import { api, bytes, fileUrl, useApi, type Entry } from '../lib/api'
 
 type Job = { ID: string; Title: string; Company: string; Location: string; URL: string; Status: string; Match: number; ApplyEmail: string; RemoteIntl: boolean; Folder: string; Seen: string; Reason: string }
 
@@ -24,6 +24,7 @@ export default function JobHunter() {
 // Matches first, with the apply link; "ready" ones have a resume folder in Drive > Jobs.
 function JobsList() {
   const { data } = useApi<Job[]>('/api/jobhunter/jobs')
+  const [open, setOpen] = useState<Job>()
   return (
     <Card className="p-6">
       <h2 className="mb-4 flex items-center gap-2 font-semibold"><span className="rounded-xl bg-violet-500/15 p-1.5 text-violet-300"><Mailbox className="size-4" /></span>Jobs found{data ? ` (${data.length})` : ''}</h2>
@@ -32,7 +33,7 @@ function JobsList() {
       ) : (
         <ul className="max-h-[36rem] space-y-2 overflow-auto">
           {data.map((j) => (
-            <li key={j.ID} className="rounded-2xl bg-white/[0.04] p-3 text-sm">
+            <li key={j.ID} onClick={() => setOpen(j)} className="cursor-pointer rounded-2xl bg-white/[0.04] p-3 text-sm hover:bg-white/[0.08]">
               <div className="flex items-start gap-3">
                 <div className={'grid size-11 shrink-0 place-items-center rounded-xl text-sm font-bold ' + (j.Status === 'ready' ? 'bg-emerald-500/20 text-emerald-300' : j.Status === 'match' ? 'bg-amber-500/20 text-amber-300' : 'bg-white/10 text-zinc-300')}>{j.Match}%</div>
                 <div className="min-w-0 flex-1">
@@ -47,13 +48,46 @@ function JobsList() {
                   </div>
                   {j.Reason && <div className="mt-1 text-xs text-zinc-500">{j.Reason}</div>}
                 </div>
-                <a href={j.URL} target="_blank" rel="noreferrer noopener" aria-label={`Open ${j.Title}`} className="shrink-0 rounded-lg p-2 text-violet-300 hover:bg-white/10"><ExternalLink className="size-4" /></a>
+                <a href={j.URL} onClick={(e) => e.stopPropagation()} target="_blank" rel="noreferrer noopener" aria-label={`Open ${j.Title}`} className="shrink-0 rounded-lg p-2 text-violet-300 hover:bg-white/10"><ExternalLink className="size-4" /></a>
               </div>
             </li>
           ))}
         </ul>
       )}
+      <Modal open={!!open} onClose={() => setOpen(undefined)} title={open?.Title}>{open && <JobDetails j={open} />}</Modal>
     </Card>
+  )
+}
+
+// One job: what the hunter knows, the posting link, and the files it prepared in Drive > Jobs > <folder>.
+function JobDetails({ j }: { j: Job }) {
+  const dir = j.Folder ? `Jobs/${j.Folder}` : null
+  const { data: files, error } = useApi<Entry[]>(dir && `/api/files?path=${encodeURIComponent(dir)}`)
+  const row = (k: string, v: string | number) => v !== '' && <div className="flex gap-3"><dt className="w-24 shrink-0 text-zinc-500">{k}</dt><dd className="min-w-0 break-words text-zinc-200">{v}</dd></div>
+  return (
+    <div className="space-y-4 text-sm">
+      <dl className="space-y-1.5">
+        {row('Company', j.Company)}
+        {row('Location', j.Location)}
+        {row('Match', `${j.Match}%`)}
+        {row('Why', j.Reason)}
+        {row('Apply email', j.ApplyEmail)}
+        {row('Found', new Date(j.Seen).toLocaleString())}
+      </dl>
+      {dir && (
+        <div className="space-y-1.5">
+          <div className="text-zinc-500">Prepared files</div>
+          {error && <p className="text-rose-300">{error}</p>}
+          {files?.filter((f) => !f.dir).map((f) => (
+            <a key={f.name} href={fileUrl(`${dir}/${f.name}`)} download className="flex items-center gap-3 rounded-2xl bg-white/[0.04] p-3 hover:bg-white/[0.08]">
+              <FileText className="size-4 text-violet-300" /><span className="min-w-0 flex-1 truncate">{f.name}</span><span className="text-xs text-zinc-500">{bytes(f.size)}</span><Download className="size-4" />
+            </a>
+          ))}
+        </div>
+      )}
+      {!dir && <p className="text-zinc-500">No resume yet: the hunter prepares one when the match reaches your level.</p>}
+      <a href={j.URL} target="_blank" rel="noreferrer noopener" className="block"><Button variant="primary" icon={<ExternalLink className="size-4" />} className="w-full justify-center">Open the posting to apply</Button></a>
+    </div>
   )
 }
 

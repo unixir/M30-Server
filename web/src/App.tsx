@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react'
-import { Briefcase, CheckCircle2, Cloud, Command, Film, FolderOpen, Image, LayoutDashboard, LogOut, Magnet, Search, Settings as Cog, TriangleAlert, X } from 'lucide-react'
+import { Briefcase, CheckCircle2, Cloud, Command, Film, FolderOpen, Image, LayoutDashboard, LogOut, Magnet, MoreHorizontal, Search, Settings as Cog, TriangleAlert, X } from 'lucide-react'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { cx, Progress, Spinner, Toaster } from './components/ui'
@@ -69,9 +69,14 @@ function Backdrop() {
 function Shell() {
   const { user, logout } = useUser()
   const [palette, setPalette] = useState(false)
+  const [more, setMore] = useState(false)
   const loc = useLocation()
   // Guests only get movies (the server refuses everything else anyway).
   const nav = (user.guest ? NAV.filter((n) => n.to === '/movies' || n.to === '/settings') : NAV).filter((n) => !('admin' in n) || user.admin)
+  // The phone tab bar fits 5 slots: 4 tabs and "More" when there are more pages than that.
+  const tabs = nav.length > 5 ? nav.slice(0, 4) : nav
+  const extra = nav.length > 5 ? nav.slice(4) : []
+  useEffect(() => setMore(false), [loc.pathname])
   const only = (el: ReactNode) => (user.guest ? <Navigate to="/movies" replace /> : el)
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -137,12 +142,26 @@ function Shell() {
 
       {/* Mobile tab bar */}
       <nav className="glass fixed inset-x-3 bottom-3 z-40 flex justify-around rounded-3xl bg-zinc-900/70 px-2 py-2 md:hidden" style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}>
-        {nav.map(({ to, label, icon: Icon }) => (
+        {tabs.map(({ to, label, icon: Icon }) => (
           <NavLink key={to} to={to} end={to === '/'} className={({ isActive }) => cx('flex flex-col items-center gap-0.5 rounded-2xl px-2 py-1 text-[10px] font-medium', isActive ? 'text-violet-300' : 'text-zinc-500')}>
             <Icon className="size-5" />{label}
           </NavLink>
         ))}
+        {extra.length > 0 && (
+          <button onClick={() => setMore((m) => !m)} aria-expanded={more} className={cx('flex cursor-pointer flex-col items-center gap-0.5 rounded-2xl px-2 py-1 text-[10px] font-medium', more || extra.some((n) => loc.pathname.startsWith(n.to)) ? 'text-violet-300' : 'text-zinc-500')}>
+            <MoreHorizontal className="size-5" />More
+          </button>
+        )}
       </nav>
+      {more && (
+        <div className="glass fixed bottom-24 right-3 z-40 flex min-w-44 flex-col gap-1 rounded-3xl bg-zinc-900/90 p-2 md:hidden">
+          {extra.map(({ to, label, icon: Icon }) => (
+            <NavLink key={to} to={to} className={({ isActive }) => cx('flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium', isActive ? 'bg-white/10 text-violet-300' : 'text-zinc-300')}>
+              <Icon className="size-5" />{label}
+            </NavLink>
+          ))}
+        </div>
+      )}
 
       <UploadTray />
       {!user.guest && <Palette open={palette} onClose={() => setPalette(false)} />}
