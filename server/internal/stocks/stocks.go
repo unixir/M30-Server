@@ -34,12 +34,13 @@ type Service struct {
 	Work         string // empty folder the Claude CLI runs in (no project files get picked up)
 	JobHunterDir string // its .env holds CLAUDE_CODE_OAUTH_TOKEN; read on every call, so a renewed token needs no restart
 
-	mu      sync.Mutex
-	running bool
-	lastErr string
-	cache   map[string]cached
-	stats   map[string]Stat
-	client  http.Client
+	mu         sync.Mutex
+	running    bool
+	dipRunning bool
+	lastErr    string
+	cache      map[string]cached
+	stats      map[string]Stat
+	client     http.Client
 }
 
 type cached struct {
@@ -47,7 +48,7 @@ type cached struct {
 	at time.Time
 }
 
-var defaults = map[string]string{"stocks_times": "07:00,23:30", "stocks_model": "haiku", "stocks_target": "5000", "stocks_effort": "off"}
+var defaults = map[string]string{"stocks_times": "07:00,23:30", "stocks_model": "haiku", "stocks_target": "5000", "stocks_effort": "off", "stocks_dips": "null"}
 
 func (s *Service) setting(k string) string {
 	var v string
@@ -72,6 +73,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("PUT /api/stocks/watch", admin(s.putWatch))
 	mux.Handle("PUT /api/stocks/settings", admin(s.putSettings))
 	mux.Handle("POST /api/stocks/run", admin(s.runNow))
+	mux.Handle("POST /api/stocks/dips", admin(s.dipsNow))
 	mux.Handle("GET /api/stocks/briefs", admin(s.briefs))
 }
 
@@ -186,6 +188,13 @@ func (s *Service) table(ctx context.Context) (rows []Row, all []Series, total fl
 		ser, _ := s.series(ctx, r.Symbol) // cached just above
 		r.Sig = signals(r.Symbol, ser, r.Held, r.Gain, r.Weight)
 	}
+	for _, g := range switches(rows) {
+		for i := range rows {
+			if rows[i].Held && rows[i].Symbol == g.Symbol {
+				rows[i].Sig = append(rows[i].Sig, g)
+			}
+		}
+	}
 	return rows, all, total, nil
 }
 
@@ -240,10 +249,17 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.mu.Lock()
-	if s.stats == nil && len(all) > 0 {
-		s.stats = backtest(all)
+	have := s.stats != nil
+	s.mu.Unlock()
+	if !have && len(all) > 0 {
+		bt := backtest(all)
+		bt["switch"] = s.switchStat(r.Context(), rows) // fetches prices: must run without s.mu held
+		s.mu.Lock()
+		s.stats = bt
+		s.mu.Unlock()
 	}
-	running, lastErr, stats := s.running, s.lastErr, s.stats
+	s.mu.Lock()
+	running, lastErr, stats, dipRunning := s.running, s.lastErr, s.stats, s.dipRunning
 	s.mu.Unlock()
 	if rows == nil {
 		rows = []Row{}
@@ -251,7 +267,7 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{
 		"rows": rows, "total": total, "invested": invested, "running": running, "lastError": lastErr,
 		"times": s.setting("stocks_times"), "model": s.setting("stocks_model"), "effort": s.setting("stocks_effort"), "target": s.setting("stocks_target"),
-		"rules": s.ruleStats(stats), "usage": s.usage(),
+		"rules": s.ruleStats(stats), "usage": s.usage(), "dips": json.RawMessage(s.setting("stocks_dips")), "dipRunning": dipRunning,
 	})
 }
 
@@ -434,7 +450,7 @@ func (s *Service) ruleStats(bt map[string]Stat) []RuleView {
 		rows.Close()
 	}
 	var out []RuleView
-	for _, r := range append(append([]rule{}, priceRules...), holdingRules...) {
+	for _, r := range append(append(append([]rule{}, priceRules...), holdingRules...), switchRule) {
 		v := RuleView{Stat: bt[r.Name]}
 		v.Rule, v.Action, v.Desc = r.Name, r.Action, r.Desc
 		l := live[r.Name]
@@ -451,19 +467,21 @@ func (s *Service) ruleStats(bt map[string]Stat) []RuleView {
 func (s *Service) score(ctx context.Context) {
 	type call struct {
 		id           int64
+		into         string
+		intoPrice    float64
 		at           int64
 		sym          string
 		price        float64
 		need1, need4 bool
 	}
 	var calls []call
-	rows, err := s.DB.Query(`SELECT id, at, symbol, price, ret1w IS NULL, ret4w IS NULL FROM stock_calls WHERE ret4w IS NULL`)
+	rows, err := s.DB.Query(`SELECT id, at, symbol, price, into_sym, into_price, ret1w IS NULL, ret4w IS NULL FROM stock_calls WHERE ret4w IS NULL`)
 	if err != nil {
 		return
 	}
 	for rows.Next() {
 		var c call
-		_ = rows.Scan(&c.id, &c.at, &c.sym, &c.price, &c.need1, &c.need4)
+		_ = rows.Scan(&c.id, &c.at, &c.sym, &c.price, &c.into, &c.intoPrice, &c.need1, &c.need4)
 		calls = append(calls, c)
 	}
 	rows.Close()
@@ -472,11 +490,24 @@ func (s *Service) score(ctx context.Context) {
 		if err != nil || c.price == 0 {
 			continue
 		}
-		if p, ok := closeAfter(ser, c.at+7*86400); ok && c.need1 {
-			_, _ = s.DB.Exec(`UPDATE stock_calls SET ret1w=? WHERE id=?`, pct(p, c.price), c.id)
+		// ret is the stock's return; for a switch it is the bought stock's return minus the sold one's.
+		ret := func(days int64) (float64, bool) {
+			p, ok := closeAfter(ser, c.at+days*86400)
+			if !ok || c.into == "" {
+				return pct(p, c.price), ok
+			}
+			w, err := s.series(ctx, c.into)
+			if err != nil || c.intoPrice == 0 {
+				return 0, false
+			}
+			q, ok := closeAfter(w, c.at+days*86400)
+			return pct(q, c.intoPrice) - pct(p, c.price), ok
 		}
-		if p, ok := closeAfter(ser, c.at+28*86400); ok {
-			_, _ = s.DB.Exec(`UPDATE stock_calls SET ret4w=? WHERE id=?`, pct(p, c.price), c.id)
+		if v, ok := ret(7); ok && c.need1 {
+			_, _ = s.DB.Exec(`UPDATE stock_calls SET ret1w=? WHERE id=?`, v, c.id)
+		}
+		if v, ok := ret(28); ok {
+			_, _ = s.DB.Exec(`UPDATE stock_calls SET ret4w=? WHERE id=?`, v, c.id)
 		}
 	}
 }
@@ -484,17 +515,20 @@ func (s *Service) score(ctx context.Context) {
 // ---------- the scheduled brief ----------
 
 type Verdict struct {
-	Symbol string  `json:"symbol"`
-	Action string  `json:"action"` // sell | trim | hold | add | buy
-	Qty    int     `json:"qty"`    // shares to sell or buy
-	Why    string  `json:"why"`
-	Rule   string  `json:"rule,omitempty"`
-	Rate   float64 `json:"rate"`  // backtest: % of past signals that were right after ~4 weeks
-	N      int     `json:"n"`     // backtest sample size
-	Base   float64 `json:"base"`  // chance rate for the same direction
-	LiveN  int     `json:"liveN"` // live scorecard
-	LiveRt float64 `json:"liveRate"`
-	Price  float64 `json:"price"`
+	Symbol    string  `json:"symbol"`
+	Action    string  `json:"action"` // sell | trim | hold | add | buy
+	Qty       int     `json:"qty"`    // shares to sell or buy
+	Why       string  `json:"why"`
+	Rule      string  `json:"rule,omitempty"`
+	Rate      float64 `json:"rate"`  // backtest: % of past signals that were right after ~4 weeks
+	N         int     `json:"n"`     // backtest sample size
+	Base      float64 `json:"base"`  // chance rate for the same direction
+	LiveN     int     `json:"liveN"` // live scorecard
+	LiveRt    float64 `json:"liveRate"`
+	Price     float64 `json:"price"`
+	Into      string  `json:"into,omitempty"`    // switch: watchlist stock to buy
+	IntoQty   int     `json:"intoQty,omitempty"` // shares of it the sale pays for
+	IntoPrice float64 `json:"intoPrice,omitempty"`
 }
 
 type Brief struct {
@@ -570,6 +604,7 @@ func (s *Service) brief(ctx context.Context, slot string) (Brief, error) {
 	}
 	b.Total = total
 	bt := backtest(all)
+	bt["switch"] = s.switchStat(ctx, rows)
 	s.mu.Lock()
 	s.stats = bt
 	s.mu.Unlock()
@@ -592,14 +627,14 @@ func (s *Service) brief(ctx context.Context, slot string) (Brief, error) {
 		return b, nil
 	}
 	if len(sigs) == 0 {
-		b.Summary = "No rule fired today: hold everything. Nothing to buy from the watchlist."
+		b.Summary = "No rule fired today: hold everything. No watchlist stock is worth switching into yet."
 		return b, nil // no Claude call needed
 	}
 	live := map[string]RuleView{}
 	for _, v := range s.ruleStats(bt) {
 		live[v.Rule] = v
 	}
-	answer, in, out, err := s.ask(ctx, s.prompt(rows, sigs, live, total))
+	answer, in, out, err := s.ask(ctx, system, s.prompt(rows, sigs, live, total), "", 5*time.Minute)
 	b.TokensIn, b.TokensOut = in, out
 	if err != nil {
 		return b, err
@@ -619,26 +654,30 @@ func f1(v float64) string { return strconv.FormatFloat(v, 'f', 1, 64) }
 func (s *Service) prompt(rows []Row, sigs []Signal, live map[string]RuleView, total float64) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Portfolio ₹%.0f. Goal: about ₹%s a month without big losses.\n", total, s.setting("stocks_target"))
-	b.WriteString("HOLDINGS sym|qty|avg|price|gain%|weight%|1w%|1m%|rsi|vs50d%|vs200d%|from52wHigh%\n")
+	b.WriteString("HOLDINGS sym|qty|avg|price|gain%|weight%|1w%|1m%|3m%|trend|rsi|vs50d%|vs200d%|from52wHigh%\n")
 	for _, r := range rows {
 		if r.Held && r.Error == "" {
-			fmt.Fprintf(&b, "%s|%v|%s|%s|%s|%s|%s|%s|%.0f|%s|%s|%s\n", r.Symbol, r.Qty, f1(r.Avg), f1(r.Price), f1(r.Gain), f1(r.Weight),
-				f1(r.Chg1w), f1(r.Chg1m), r.RSI, f1(pct(r.Price, r.SMA50)), f1(pct(r.Price, r.SMA200)), f1(r.Drawdown))
+			fmt.Fprintf(&b, "%s|%v|%s|%s|%s|%s|%s|%s|%s|%s|%.0f|%s|%s|%s\n", r.Symbol, r.Qty, f1(r.Avg), f1(r.Price), f1(r.Gain), f1(r.Weight),
+				f1(r.Chg1w), f1(r.Chg1m), f1(r.Chg3m), r.Trend, r.RSI, f1(pct(r.Price, r.SMA50)), f1(pct(r.Price, r.SMA200)), f1(r.Drawdown))
 		}
 	}
-	b.WriteString("WATCHLIST sym|price|1m%|rsi|vs50d%|vs200d%|from52wHigh%\n")
+	b.WriteString("WATCHLIST sym|price|1m%|3m%|trend|rsi|vs50d%|vs200d%|from52wHigh%\n")
 	for _, r := range rows {
 		if !r.Held && r.Error == "" {
-			fmt.Fprintf(&b, "%s|%s|%s|%.0f|%s|%s|%s\n", r.Symbol, f1(r.Price), f1(r.Chg1m), r.RSI, f1(pct(r.Price, r.SMA50)), f1(pct(r.Price, r.SMA200)), f1(r.Drawdown))
+			fmt.Fprintf(&b, "%s|%s|%s|%s|%s|%.0f|%s|%s|%s\n", r.Symbol, f1(r.Price), f1(r.Chg1m), f1(r.Chg3m), r.Trend, r.RSI, f1(pct(r.Price, r.SMA50)), f1(pct(r.Price, r.SMA200)), f1(r.Drawdown))
 		}
 	}
 	b.WriteString("SIGNALS sym|rule|action|rightAfter4w% (n) vs chance%\n")
 	for _, g := range sigs {
 		v := live[g.Rule]
-		fmt.Fprintf(&b, "%s|%s|%s|%s (%d) vs %s\n", g.Symbol, g.Rule, g.Action, f1(v.Rate), v.N, f1(v.Base))
+		act := g.Action
+		if g.Into != "" {
+			act = "sell " + g.Symbol + ", buy " + g.Into
+		}
+		fmt.Fprintf(&b, "%s|%s|%s|%s (%d) vs %s\n", g.Symbol, g.Rule, act, f1(v.Rate), v.N, f1(v.Base))
 	}
-	b.WriteString(`Give one verdict per symbol in SIGNALS. action: sell|trim|hold|add|buy (you may override a weak signal with hold). qty: whole shares to sell (at most the qty held) or to buy (cash for buys comes from sells or new money; keep any one stock under 35% of the portfolio). Return exactly:
-{"summary":"<=70 words, plain English","verdicts":[{"s":"SYM","a":"hold","q":0,"why":"<=15 words"}]}`)
+	b.WriteString(`Compare holdings with the watchlist by trend: a holding in a downtrend is worth swapping for a watchlist stock in an uptrend only if the measured rate clearly beats chance. Give one verdict per symbol in SIGNALS. action: sell|trim|hold|add|buy|switch (you may override a weak signal with hold). switch = sell q shares of s and put the money into "into" (a WATCHLIST symbol). qty: whole shares to sell (at most the qty held) or to buy (cash for buys comes from sells or new money; keep any one stock under 35% of the portfolio). Return exactly:
+{"summary":"<=70 words, plain English","verdicts":[{"s":"SYM","a":"hold","q":0,"into":"","why":"<=15 words"}]}`)
 	return b.String()
 }
 
@@ -650,8 +689,8 @@ func (s *Service) parse(b *Brief, answer string, rows []Row, sigs []Signal, live
 	var r struct {
 		Summary  string
 		Verdicts []struct {
-			S, A, Why string
-			Q         float64
+			S, A, Why, Into string
+			Q               float64
 		}
 	}
 	if err := json.Unmarshal([]byte(answer[i:j+1]), &r); err != nil {
@@ -665,24 +704,32 @@ func (s *Service) parse(b *Brief, answer string, rows []Row, sigs []Signal, live
 	for _, v := range r.Verdicts {
 		row, ok := byRow[cleanSym(v.S)]
 		a := strings.ToLower(v.A)
-		if !ok || !map[string]bool{"sell": true, "trim": true, "hold": true, "add": true, "buy": true}[a] {
+		if !ok || !map[string]bool{"sell": true, "trim": true, "hold": true, "add": true, "buy": true, "switch": true}[a] {
 			continue
 		}
-		if !row.Held && bearish(a) {
+		if !row.Held && (bearish(a) || a == "switch") {
 			continue // cannot sell what is not owned
 		}
+		into, okInto := byRow[cleanSym(v.Into)]
+		if a == "switch" && (!okInto || into.Held || into.Price <= 0) {
+			continue // a switch must name a watchlist stock with a price
+		}
 		q := int(math.Max(0, math.Round(v.Q)))
-		if bearish(a) && float64(q) > row.Qty {
+		if (bearish(a) || a == "switch") && float64(q) > row.Qty {
 			q = int(row.Qty)
 		}
 		if a == "hold" {
 			q = 0
 		}
 		vd := Verdict{Symbol: row.Symbol, Action: a, Qty: q, Why: v.Why, Price: row.Price}
+		if a == "switch" {
+			vd.Into, vd.IntoPrice = into.Symbol, into.Price
+			vd.IntoQty = int(float64(q) * row.Price / into.Price)
+		}
 		// The probability shown is measured, never Claude's: the best-sampled rule on this stock that agrees.
 		for _, g := range sigs {
 			st := live[g.Rule]
-			if g.Symbol == row.Symbol && a != "hold" && bearish(g.Action) == bearish(a) && (vd.Rule == "" || st.N+st.LiveN > vd.N+vd.LiveN) {
+			if g.Symbol == row.Symbol && a != "hold" && bearish(g.Action) == bearish(a) && (g.Rule == "switch") == (a == "switch") && (vd.Rule == "" || st.N+st.LiveN > vd.N+vd.LiveN) {
 				vd.Rule, vd.Rate, vd.N, vd.Base, vd.LiveN, vd.LiveRt = g.Rule, st.Rate, st.N, st.Base, st.LiveN, st.LiveRate
 			}
 		}
@@ -701,7 +748,7 @@ func (s *Service) record(b Brief) {
 		var n int
 		_ = s.DB.QueryRow(`SELECT COUNT(*) FROM stock_calls WHERE symbol=? AND rule=? AND at>?`, v.Symbol, v.Rule, b.At.Add(-7*24*time.Hour).Unix()).Scan(&n)
 		if n == 0 {
-			_, _ = s.DB.Exec(`INSERT INTO stock_calls(at, symbol, rule, action, price) VALUES(?,?,?,?,?)`, b.At.Unix(), v.Symbol, v.Rule, v.Action, v.Price)
+			_, _ = s.DB.Exec(`INSERT INTO stock_calls(at, symbol, rule, action, price, into_sym, into_price) VALUES(?,?,?,?,?,?,?)`, b.At.Unix(), v.Symbol, v.Rule, v.Action, v.Price, v.Into, v.IntoPrice)
 		}
 	}
 }
@@ -724,8 +771,8 @@ func (s *Service) usage() map[string]int {
 }
 
 // ask runs the Claude Code CLI once, logged in with CLAUDE_CODE_OAUTH_TOKEN (the subscription token the job hunter
-// uses), with no tools: it only reads the prompt and answers.
-func (s *Service) ask(ctx context.Context, prompt string) (string, int, int, error) {
+// uses), with only the given tools (none for the brief).
+func (s *Service) ask(ctx context.Context, system, prompt, tools string, timeout time.Duration) (string, int, int, error) {
 	token := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")
 	if b, err := os.ReadFile(filepath.Join(s.JobHunterDir, ".env")); err == nil && s.JobHunterDir != "" {
 		for _, l := range strings.Split(string(b), "\n") {
@@ -737,7 +784,7 @@ func (s *Service) ask(ctx context.Context, prompt string) (string, int, int, err
 	if token == "" {
 		return "", 0, 0, errors.New("no Claude token: put CLAUDE_CODE_OAUTH_TOKEN=... in the job hunter's .env")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	bin := os.Getenv("CLAUDE_BIN")
 	if bin == "" {
@@ -746,7 +793,7 @@ func (s *Service) ask(ctx context.Context, prompt string) (string, int, int, err
 	if err := os.MkdirAll(s.Work, 0o755); err != nil {
 		return "", 0, 0, err
 	}
-	cmd := exec.CommandContext(ctx, bin, cliArgs(s.setting("stocks_model"), s.setting("stocks_effort"))...)
+	cmd := exec.CommandContext(ctx, bin, cliArgs(s.setting("stocks_model"), s.setting("stocks_effort"), system, tools)...)
 	cmd.Dir, cmd.Stdin = s.Work, strings.NewReader(prompt)
 	cmd.Env = append(os.Environ(), "CLAUDE_CODE_OAUTH_TOKEN="+token)
 	var out, errb bytes.Buffer
@@ -783,11 +830,29 @@ var efforts = map[string]bool{"off": true, "low": true, "medium": true, "high": 
 
 // cliArgs builds the claude command line. User settings and hooks are never loaded (they add tokens). Effort "off"
 // turns thinking off, the cheapest choice; any other level is passed to the CLI as --effort.
-func cliArgs(model, effort string) []string {
-	a := []string{"-p", "--output-format", "json", "--model", model, "--no-session-persistence", "--tools", "",
+func cliArgs(model, effort, system, tools string) []string {
+	a := []string{"-p", "--output-format", "json", "--model", model, "--no-session-persistence", "--tools", tools,
 		"--system-prompt", system, "--setting-sources", "project"}
+	if tools != "" {
+		a = append(a, "--allowedTools", tools) // print mode cannot ask permission
+	}
 	if effort == "off" || !efforts[effort] {
 		return append(a, "--settings", `{"alwaysThinkingEnabled":false}`)
 	}
 	return append(a, "--effort", effort)
+}
+
+// switchStat backtests the switch rule on your holdings against your watchlist.
+func (s *Service) switchStat(ctx context.Context, rows []Row) Stat {
+	var held, watch []Series
+	for _, r := range rows {
+		if ser, err := s.series(ctx, r.Symbol); r.Error == "" && err == nil {
+			if r.Held {
+				held = append(held, ser)
+			} else {
+				watch = append(watch, ser)
+			}
+		}
+	}
+	return backtestSwitch(held, watch)
 }

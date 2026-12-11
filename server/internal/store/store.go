@@ -54,6 +54,8 @@ func Open(path string) (*sql.DB, error) {
 	}
 	// Databases made before guest accounts lack the column; the error when it already exists is expected.
 	_, _ = db.Exec(`ALTER TABLE users ADD COLUMN guest INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.Exec(`ALTER TABLE stock_calls ADD COLUMN into_sym TEXT NOT NULL DEFAULT ''`) // switch calls: the stock bought
+	_, _ = db.Exec(`ALTER TABLE stock_calls ADD COLUMN into_price REAL NOT NULL DEFAULT 0`)
 	return db, nil
 }
 

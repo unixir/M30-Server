@@ -95,6 +95,7 @@ type Signal struct {
 	Symbol string `json:"symbol"`
 	Rule   string `json:"rule"`
 	Action string `json:"action"`
+	Into   string `json:"into,omitempty"` // switch: the watchlist stock to buy with the money
 }
 
 // signals lists today's rules per stock. weight and gain are in percent; held=false means a watchlist stock
@@ -113,14 +114,89 @@ func signals(sym string, s Series, held bool, gain, weight float64) []Signal {
 			}
 			a = "buy"
 		}
-		out = append(out, Signal{sym, r.Name, a})
+		out = append(out, Signal{Symbol: sym, Rule: r.Name, Action: a})
 	}
 	if held && gain >= 25 && rsi(s.C, i) > 65 {
-		out = append(out, Signal{sym, "take-profit", "trim"})
+		out = append(out, Signal{Symbol: sym, Rule: "take-profit", Action: "trim"})
 	}
 	if held && weight > 35 {
-		out = append(out, Signal{sym, "too-concentrated", "trim"})
+		out = append(out, Signal{Symbol: sym, Rule: "too-concentrated", Action: "trim"})
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].Rule < out[b].Rule })
 	return out
+}
+
+// trend is "up" when the price is above its 50-day average and that is above the 200-day one, "down" for the
+// mirror image, otherwise "flat".
+func trend(c []float64, i int) string {
+	m50, m200 := sma(c, 50, i), sma(c, 200, i)
+	switch {
+	case m200 == 0:
+		return "flat"
+	case c[i] > m50 && m50 > m200:
+		return "up"
+	case c[i] < m50 && m50 < m200:
+		return "down"
+	}
+	return "flat"
+}
+
+var switchRule = rule{Name: "switch", Action: "switch", Desc: "a holding in a downtrend while a watchlist stock is in an uptrend: sell it, buy the other"}
+
+// switches pairs each downtrending holding with the strongest uptrending watchlist stock (best 3-month gain).
+func switches(rows []Row) []Signal {
+	var best *Row
+	for i := range rows {
+		r := &rows[i]
+		if !r.Held && r.Error == "" && r.Trend == "up" && (best == nil || r.Chg3m > best.Chg3m) {
+			best = r
+		}
+	}
+	var out []Signal
+	for _, r := range rows {
+		if best != nil && r.Held && r.Error == "" && r.Trend == "down" {
+			out = append(out, Signal{r.Symbol, "switch", "switch", best.Symbol})
+		}
+	}
+	return out
+}
+
+// backtestSwitch replays the switch rule over history: on days a held stock was in a downtrend and a watchlist
+// stock in an uptrend, was the watchlist stock's return over the next `horizon` days higher? Base is how often
+// the watchlist stock simply beat the held one on any day.
+func backtestSwitch(held, watch []Series) Stat {
+	st := Stat{Rule: switchRule.Name, Action: switchRule.Action, Desc: switchRule.Desc}
+	var days, wins int
+	for _, w := range watch {
+		at := make(map[int64]int, len(w.T))
+		for j, t := range w.T {
+			at[t] = j
+		}
+		for _, h := range held {
+			for i := 200; i+horizon < len(h.C); i += 5 {
+				j, ok := at[h.T[i]]
+				if !ok || j < 200 || j+horizon >= len(w.C) {
+					continue
+				}
+				won := pct(w.C[j+horizon], w.C[j]) > pct(h.C[i+horizon], h.C[i])
+				days++
+				if won {
+					wins++
+				}
+				if trend(h.C, i) == "down" && trend(w.C, j) == "up" {
+					st.N++
+					if won {
+						st.Hits++
+					}
+				}
+			}
+		}
+	}
+	if st.N > 0 {
+		st.Rate = float64(st.Hits) / float64(st.N) * 100
+	}
+	if days > 0 {
+		st.Base = float64(wins) / float64(days) * 100
+	}
+	return st
 }

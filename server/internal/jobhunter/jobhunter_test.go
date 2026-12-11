@@ -2,6 +2,7 @@ package jobhunter
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -129,5 +130,23 @@ func TestDisabledWithoutDir(t *testing.T) {
 	(&Service{}).Routes(mux, func(h http.Handler) http.Handler { return h })
 	if rr := do(mux, true, "GET", "/api/jobhunter", ""); rr.Code != 404 {
 		t.Fatalf("feature should be off: %d", rr.Code)
+	}
+}
+
+func TestSkipBoards(t *testing.T) {
+	_, h, dir := setup(t)
+	body := strings.Replace(good, `"titles"`, `"skipSources":["hn","remoteok","linkedin","hn"],"titles"`, 1)
+	if rr := do(h, true, "PUT", "/api/jobhunter/config", body); rr.Code != 204 {
+		t.Fatalf("put: %d %s", rr.Code, rr.Body)
+	}
+	var m map[string]any
+	b, _ := os.ReadFile(filepath.Join(dir, "config.json"))
+	_ = json.Unmarshal(b, &m)
+	if got := fmt.Sprint(m["skipSources"]); got != "[hn remoteok]" { // unknown names and repeats dropped
+		t.Fatalf("skipSources %s", got)
+	}
+	all := strings.Replace(good, `"titles"`, `"skipSources":["remotive","remoteok","himalayas","weworkremotely","arbeitnow","hn","adzuna","jooble"],"titles"`, 1)
+	if rr := do(h, true, "PUT", "/api/jobhunter/config", all); rr.Code != 400 {
+		t.Fatalf("all boards off: %d", rr.Code)
 	}
 }

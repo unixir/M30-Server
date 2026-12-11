@@ -1,20 +1,23 @@
-import { Pencil, Play, Plus, Save, Trash2, TrendingUp } from 'lucide-react'
+import { Pencil, Play, Plus, Save, Search, Trash2, TrendingUp } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, Card, cx, Empty, IconButton, Input, PageHeader, toast } from '../components/ui'
 import { api, useApi } from '../lib/api'
 
-type Signal = { symbol: string; rule: string; action: string }
-type Row = { symbol: string; qty: number; avg: number; Price: number; Chg1d: number; Chg1m: number; RSI: number; value: number; gain: number; weight: number; held: boolean; error?: string; signals: Signal[] | null }
+type Signal = { symbol: string; rule: string; action: string; into?: string }
+type Row = { symbol: string; qty: number; avg: number; Price: number; Chg1d: number; Chg1m: number; Chg3m: number; Trend: string; RSI: number; value: number; gain: number; weight: number; held: boolean; error?: string; signals: Signal[] | null }
 type Rule = { rule: string; action: string; desc: string; n: number; rate: number; base: number; liveN: number; liveHits: number; liveRate: number }
-type Data = { rows: Row[]; total: number; invested: number; running: boolean; lastError: string; times: string; model: string; effort: string; target: string; rules: Rule[]; usage: { calls: number; input: number; output: number } }
-type Verdict = { symbol: string; action: string; qty: number; why: string; rule?: string; rate: number; n: number; base: number; liveN: number; liveRate: number; price: number }
+type Data = { rows: Row[]; total: number; invested: number; running: boolean; lastError: string; times: string; model: string; effort: string; target: string; rules: Rule[]; usage: { calls: number; input: number; output: number }; dips: DipScan | null; dipRunning: boolean }
+type DipScan = { at: string; summary: string; picks: { symbol: string; price: number; high: number; drop: number; why: string; risk: string }[]; scanned: number; candidates: number; stats: { n: number; up4w: number; up3m: number; base3m: number }; tokensIn: number; tokensOut: number; error?: string }
+type Verdict = { symbol: string; action: string; qty: number; why: string; rule?: string; rate: number; n: number; base: number; liveN: number; liveRate: number; price: number; into?: string; intoQty?: number; intoPrice?: number }
 type Brief = { at: string; slot: string; summary: string; verdicts: Verdict[]; total: number; tokensIn: number; tokensOut: number; error?: string }
 
 const inr = (v: number) => (v < 0 ? '-₹' : '₹') + Math.abs(Math.round(v)).toLocaleString('en-IN')
 const sign = (v: number) => (v >= 0 ? '+' : '') + v.toFixed(1) + '%'
-const tone = (a: string) => (a === 'sell' || a === 'trim' ? 'bg-rose-500/20 text-rose-200' : a === 'buy' || a === 'add' ? 'bg-emerald-500/20 text-emerald-200' : 'bg-white/10 text-zinc-300')
+const tone = (a: string) => (a === 'sell' || a === 'trim' ? 'bg-rose-500/20 text-rose-200' : a === 'buy' || a === 'add' ? 'bg-emerald-500/20 text-emerald-200' : a === 'switch' ? 'bg-amber-500/20 text-amber-200' : 'bg-white/10 text-zinc-300')
+const trendChip = (t: string) => <span className={cx('rounded-full px-1.5', t === 'up' ? 'bg-emerald-500/15 text-emerald-300' : t === 'down' ? 'bg-rose-500/15 text-rose-300' : 'bg-white/10 text-zinc-400')}>{t === 'up' ? '↗ uptrend' : t === 'down' ? '↘ downtrend' : '→ sideways'}</span>
+const sigLabel = (g: Signal) => (g.into ? `switch → ${g.into}` : g.rule)
 
 export default function Stocks() {
   const { user } = useUser()
@@ -37,6 +40,7 @@ export default function Stocks() {
       <div className="grid gap-4 xl:grid-cols-2">
         <BriefCard data={data} briefs={briefs.data} reload={() => { reload(); briefs.reload() }} />
         <HoldingsCard data={data} reload={reload} />
+        <DipCard data={data} reload={reload} />
         <ScoreCard rules={data?.rules} />
         <SettingsCard data={data} reload={reload} />
       </div>
@@ -51,7 +55,7 @@ function VerdictRow({ v }: { v: Verdict }) {
       <div className="flex flex-wrap items-center gap-2">
         <span className={cx('rounded-full px-2 py-0.5 text-xs font-semibold uppercase', tone(v.action))}>{v.action}</span>
         <b>{v.symbol}</b>
-        {v.qty > 0 && <span className="text-zinc-300">{word} {v.qty} share{v.qty > 1 ? 's' : ''} at about {inr(v.price)} ({inr(v.qty * v.price)})</span>}
+        {v.action === 'switch' && v.into ? <span className="text-zinc-300">Sell {v.qty} at about {inr(v.price)} ({inr(v.qty * v.price)}), buy {v.intoQty} {v.into} at about {inr(v.intoPrice ?? 0)}</span> : v.qty > 0 && <span className="text-zinc-300">{word} {v.qty} share{v.qty > 1 ? 's' : ''} at about {inr(v.price)} ({inr(v.qty * v.price)})</span>}
       </div>
       {v.why && <div className="mt-1 text-zinc-400">{v.why}</div>}
       {v.rule && (
@@ -143,7 +147,8 @@ function HoldingsCard({ data, reload }: { data?: Data; reload: () => void }) {
                   <span>worth {inr(x.value)}</span>
                   <span className={x.gain >= 0 ? 'text-emerald-300' : 'text-rose-300'}>{sign(x.gain)}</span>
                   <span>{x.weight.toFixed(0)}% of portfolio</span>
-                  {x.signals?.map((g) => <span key={g.rule} className={cx('rounded-full px-1.5', tone(g.action))}>{g.rule}</span>)}
+                  {trendChip(x.Trend)}
+                  {x.signals?.map((g) => <span key={g.rule} className={cx('rounded-full px-1.5', tone(g.action))}>{sigLabel(g)}</span>)}
                 </div>
               ))}
             </div>
@@ -155,7 +160,7 @@ function HoldingsCard({ data, reload }: { data?: Data; reload: () => void }) {
         <textarea value={watch} onChange={(e) => setWatch(e.target.value.toUpperCase())} rows={2} className="mt-1 w-full rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-sm text-zinc-100 outline-none focus:border-violet-400/60" />
       </label>
       <div className="mt-1 flex flex-wrap gap-1.5 text-xs">
-        {data?.rows.filter((r) => !r.held).map((r) => <span key={r.symbol} className="rounded-full bg-white/10 px-2 py-0.5 text-zinc-300">{r.symbol} {r.error ? '⚠' : inr(r.Price)} {r.signals?.map((g) => g.rule).join(', ')}</span>)}
+        {data?.rows.filter((r) => !r.held).map((r) => <span key={r.symbol} className="rounded-full bg-white/10 px-2 py-0.5 text-zinc-300">{r.symbol} {r.error ? '⚠' : `${inr(r.Price)} ${r.Trend === 'up' ? '↗' : r.Trend === 'down' ? '↘' : '→'} ${sign(r.Chg3m)} 3m`} {r.signals?.map((g) => g.rule).join(', ')}</span>)}
       </div>
       <Button className="mt-3" variant="primary" icon={<Save className="size-4" />} loading={busy} onClick={save}>Save holdings and watchlist</Button>
     </Card>
@@ -237,6 +242,50 @@ function GoalTile({ data, reload }: { data: Data; reload: () => void }) {
           <input autoFocus type="number" min={0} inputMode="numeric" aria-label="Monthly goal in rupees" value={edit} onChange={(e) => setEdit(e.target.value)} onBlur={save}
             onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') setEdit(null) }}
             className="w-full min-w-0 rounded-lg border border-violet-400/60 bg-white/[0.04] px-2 py-0.5 outline-none" />
+        </div>
+      )}
+    </Card>
+  )
+}
+
+// Manual only: scans ~100 large NSE stocks for "rose, then fell" and has Claude read the news (web search) to pick 3.
+function DipCard({ data, reload }: { data?: Data; reload: () => void }) {
+  const d = data?.dips
+  const busy = !!data?.dipRunning
+  useEffect(() => { if (!busy) return; const t = setInterval(reload, 15000); return () => clearInterval(t) }, [busy]) // eslint-disable-line react-hooks/exhaustive-deps
+  const start = async () => {
+    try { await api('/api/stocks/dips', { method: 'POST', body: {} }); toast('Searching… takes a few minutes'); reload() } catch (e) { toast((e as Error).message, 'err') }
+  }
+  const meets = d && d.stats.n > 0 && d.stats.up3m >= 70
+  return (
+    <Card className="p-6 xl:col-span-2">
+      <div className="mb-1 flex items-center gap-2">
+        <h2 className="font-semibold">Dip finder</h2>
+        <Button className="ml-auto" variant="primary" icon={<Search className="size-4" />} loading={busy} onClick={start}>Find 3 dip buys</Button>
+      </div>
+      <p className="mb-3 text-xs text-zinc-500">Looks at about 100 large NSE stocks (not yours or your watchlist) that rose 20%+ in a year, then fell 15%+ from a recent high. Claude searches the news for why each fell and picks up to 3 that look temporary. Uses many tokens (web searches): run it by hand only.</p>
+      {busy && <p className="text-sm text-zinc-400">Searching… checking prices, then reading the news. This takes a few minutes.</p>}
+      {!busy && d && (
+        <div className="space-y-3">
+          <div className="text-xs text-zinc-500">{new Date(d.at).toLocaleString()} · {d.scanned} stocks checked · {d.candidates} fit the pattern{d.tokensIn > 0 && ` · ${d.tokensIn + d.tokensOut} tokens`}</div>
+          {d.error && <p className="text-sm text-rose-300">{d.error}</p>}
+          {d.stats.n > 0 && (
+            <p className={cx('rounded-2xl p-3 text-sm', meets ? 'bg-emerald-500/10 text-emerald-200' : 'bg-amber-500/10 text-amber-200')}>
+              Measured: in the last two years this pattern was higher 3 months later in <b>{Math.round(d.stats.up3m)}%</b> of {d.stats.n} cases (4 weeks later: {Math.round(d.stats.up4w)}%; any stock, 3 months: {Math.round(d.stats.base3m)}%).
+              {meets ? ' That meets your 70% bar.' : ' That is below your 70% bar: treat these as ideas to research, not likely winners.'}
+            </p>
+          )}
+          {d.summary && <p className="text-sm text-zinc-200">{d.summary}</p>}
+          <ul className="space-y-2">
+            {d.picks.map((p) => (
+              <li key={p.symbol} className="rounded-2xl bg-white/[0.04] p-3 text-sm">
+                <div className="flex flex-wrap items-center gap-2"><span className={cx('rounded-full px-2 py-0.5 text-xs font-semibold uppercase', tone('buy'))}>idea</span><b>{p.symbol}</b>
+                  <span className="text-zinc-300">{inr(p.price)}, {Math.abs(p.drop).toFixed(0)}% below its high of {inr(p.high)}</span></div>
+                {p.why && <div className="mt-1 text-zinc-400">{p.why}</div>}
+                {p.risk && <div className="mt-1 text-xs text-rose-300/80">Risk: {p.risk}</div>}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
     </Card>

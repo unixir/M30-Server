@@ -92,7 +92,7 @@ function JobDetails({ j }: { j: Job }) {
 }
 
 type JH = {
-  config: { intervalHours?: number; minMatch?: number; paused?: boolean; excludeContract?: boolean; titles?: string[]; locations?: string[] }
+  config: { intervalHours?: number; minMatch?: number; paused?: boolean; excludeContract?: boolean; titles?: string[]; locations?: string[]; skipSources?: string[] }
   usage?: Record<string, { calls: number; input: number; output: number; sonnetCalls: number }>
   status: { running?: boolean; lastRun?: string; nextRun?: string; lastSummary?: string; lastError?: string }
 }
@@ -100,12 +100,15 @@ type JH = {
 const when = (iso?: string) => (iso && !iso.startsWith('0001') ? new Date(iso).toLocaleString() : 'never')
 
 // Controls the separate job-hunter daemon: it re-reads these settings every 30 s, so a new frequency applies at once.
+// The job hunter's boards (its sources.go). LinkedIn, Naukri, Shine and Indeed are not here: their terms forbid bots.
+const BOARDS: [string, string][] = [['remotive', 'Remotive'], ['remoteok', 'Remote OK'], ['himalayas', 'Himalayas'], ['weworkremotely', 'We Work Remotely'], ['arbeitnow', 'Arbeitnow'], ['hn', 'Hacker News "Who is hiring"'], ['adzuna', 'Adzuna (India; needs key)'], ['jooble', 'Jooble (India; needs key)']]
+
 function SettingsCard() {
   const { data, error, reload } = useApi<JH>('/api/jobhunter')
-  const [f, setF] = useState({ intervalHours: 3, minMatch: 70, paused: false, excludeContract: true, titles: '', locations: '' })
+  const [f, setF] = useState({ intervalHours: 3, minMatch: 70, paused: false, excludeContract: true, titles: '', locations: '', skipSources: [] as string[] })
   useEffect(() => {
     const c = data?.config
-    if (c) setF({ intervalHours: c.intervalHours ?? 3, minMatch: c.minMatch ?? 70, paused: !!c.paused, excludeContract: c.excludeContract !== false, titles: (c.titles ?? []).join('\n'), locations: (c.locations ?? []).join('\n') })
+    if (c) setF({ intervalHours: c.intervalHours ?? 3, minMatch: c.minMatch ?? 70, paused: !!c.paused, excludeContract: c.excludeContract !== false, titles: (c.titles ?? []).join('\n'), locations: (c.locations ?? []).join('\n'), skipSources: c.skipSources ?? [] })
   }, [data])
   if (error || !data) return null // feature is off on this server (or still loading)
   const lines = (t: string) => t.split('\n').map((x) => x.trim()).filter(Boolean)
@@ -143,6 +146,14 @@ function SettingsCard() {
         <label className="block text-sm text-zinc-400">Locations, most wanted first (one per line)
           <textarea value={f.locations} onChange={(e) => setF({ ...f, locations: e.target.value })} rows={4} className="mt-1 w-full rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-sm text-zinc-100 outline-none focus:border-violet-400/60" />
         </label>
+        <fieldset>
+          <legend className="text-sm text-zinc-400">Job boards to search</legend>
+          <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+            {BOARDS.map(([id, name]) => (
+              <label key={id} className="flex items-center gap-2 text-sm text-zinc-300"><input type="checkbox" checked={!f.skipSources.includes(id)} onChange={(e) => setF({ ...f, skipSources: e.target.checked ? f.skipSources.filter((x) => x !== id) : [...f.skipSources, id] })} className="accent-violet-500" />{name}</label>
+            ))}
+          </div>
+        </fieldset>
         <div className="flex flex-wrap items-center gap-4">
           <label className="flex items-center gap-2 text-sm text-zinc-400"><input type="checkbox" checked={f.excludeContract} onChange={(e) => setF({ ...f, excludeContract: e.target.checked })} className="accent-violet-500" />Skip contract jobs</label>
           <label className="flex items-center gap-2 text-sm text-zinc-400"><input type="checkbox" checked={f.paused} onChange={(e) => setF({ ...f, paused: e.target.checked })} className="accent-violet-500" />Pause searching</label>

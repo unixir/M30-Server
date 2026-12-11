@@ -80,7 +80,7 @@ func TestParseRecordAndScore(t *testing.T) {
 		{Holding: Holding{Symbol: "AAA", Qty: 10, Avg: 100}, Metrics: Metrics{Price: 150}, Held: true},
 		{Holding: Holding{Symbol: "WWW"}, Metrics: Metrics{Price: 50}},
 	}
-	sigs := []Signal{{"AAA", "overbought", "trim"}, {"WWW", "dip-in-uptrend", "buy"}}
+	sigs := []Signal{{Symbol: "AAA", Rule: "overbought", Action: "trim"}, {Symbol: "WWW", Rule: "dip-in-uptrend", Action: "buy"}}
 	live := map[string]RuleView{"overbought": {Stat: Stat{N: 40, Rate: 55, Base: 45}}, "dip-in-uptrend": {Stat: Stat{N: 12, Rate: 60, Base: 55}}}
 	ans := "Sure:\n```json\n" + `{"summary":"Trim AAA.","verdicts":[{"s":"aaa","a":"sell","q":25,"why":"hot"},{"s":"WWW","a":"sell","q":3,"why":"x"},{"s":"WWW.NS","a":"buy","q":4,"why":"dip"},{"s":"ZZZ","a":"buy","q":1,"why":"?"}]}` + "\n```"
 	b := Brief{At: time.Now()}
@@ -124,7 +124,7 @@ func TestPromptIsCompact(t *testing.T) {
 	var sigs []Signal
 	for _, sym := range []string{"A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10"} {
 		rows = append(rows, Row{Holding: Holding{Symbol: sym, Qty: 5, Avg: 100}, Metrics: Metrics{Price: 110, SMA50: 100, SMA200: 90}, Held: true})
-		sigs = append(sigs, Signal{sym, "overbought", "trim"})
+		sigs = append(sigs, Signal{Symbol: sym, Rule: "overbought", Action: "trim"})
 	}
 	p := s.prompt(rows, sigs, map[string]RuleView{}, 115000)
 	if len(p) > 3000 { // ~750 tokens for 10 stocks with signals
@@ -133,15 +133,15 @@ func TestPromptIsCompact(t *testing.T) {
 }
 
 func TestCLIArgs(t *testing.T) {
-	off := strings.Join(cliArgs("haiku", "off"), " ")
+	off := strings.Join(cliArgs("haiku", "off", "sys", ""), " ")
 	if !strings.Contains(off, "--model haiku") || !strings.Contains(off, `"alwaysThinkingEnabled":false`) || strings.Contains(off, "--effort") {
 		t.Fatalf("off: %s", off)
 	}
-	hi := strings.Join(cliArgs("opus", "high"), " ")
+	hi := strings.Join(cliArgs("opus", "high", "sys", "WebSearch"), " ")
 	if !strings.Contains(hi, "--model opus") || !strings.Contains(hi, "--effort high") || strings.Contains(hi, "alwaysThinking") {
 		t.Fatalf("high: %s", hi)
 	}
-	if bad := strings.Join(cliArgs("haiku", "bogus"), " "); strings.Contains(bad, "--effort") {
+	if bad := strings.Join(cliArgs("haiku", "bogus", "sys", ""), " "); strings.Contains(bad, "--effort") {
 		t.Fatalf("unknown effort passed through: %s", bad)
 	}
 }
@@ -173,5 +173,67 @@ func TestResolveNames(t *testing.T) {
 	}
 	if _, err := s.resolve(context.Background(), "no such company"); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("unknown name: %v", err)
+	}
+}
+
+func TestSwitch(t *testing.T) {
+	down, up, up2 := line(400, 1000, -1), line(400, 100, 1), line(400, 100, 2)
+	rows := []Row{
+		{Holding: Holding{Symbol: "OLD", Qty: 10}, Metrics: metrics(down), Held: true},
+		{Holding: Holding{Symbol: "W1"}, Metrics: metrics(up)},
+		{Holding: Holding{Symbol: "W2"}, Metrics: metrics(up2)},
+	}
+	if rows[0].Trend != "down" || rows[1].Trend != "up" {
+		t.Fatalf("trends %s %s", rows[0].Trend, rows[1].Trend)
+	}
+	sw := switches(rows)
+	if len(sw) != 1 || sw[0].Symbol != "OLD" || sw[0].Into != "W2" { // W2 has the better 3-month gain
+		t.Fatalf("switches %+v", sw)
+	}
+	if st := backtestSwitch([]Series{down}, []Series{up}); st.N == 0 || st.Rate != 100 {
+		t.Fatalf("switch backtest %+v", st)
+	}
+
+	rows[0].Price, rows[2].Price = 150, 50
+	live := map[string]RuleView{"switch": {Stat: Stat{N: 30, Rate: 64, Base: 50}}}
+	b := Brief{}
+	ans := `{"summary":"x","verdicts":[{"s":"OLD","a":"switch","q":25,"into":"W2","why":"down vs up"},{"s":"OLD","a":"switch","q":1,"into":"OLD"},{"s":"W1","a":"switch","q":1,"into":"W2"}]}`
+	if err := (&Service{}).parse(&b, ans, rows, sw, live); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Verdicts) != 1 {
+		t.Fatalf("verdicts %+v (switch into a held stock or out of an unowned one must be dropped)", b.Verdicts)
+	}
+	if v := b.Verdicts[0]; v.Qty != 10 || v.Into != "W2" || v.IntoQty != 30 || v.Rule != "switch" || v.Rate != 64 {
+		t.Fatalf("switch verdict %+v", v)
+	}
+}
+
+func TestDipPattern(t *testing.T) {
+	var c []float64
+	for i := 0; i < 200; i++ {
+		c = append(c, 100+float64(i)*0.25) // rises to ~150
+	}
+	for i := 0; i < 60; i++ {
+		c = append(c, 150-float64(i)*0.5) // falls to ~120
+	}
+	if drop, ok := dipAt(c, len(c)-1); !ok || drop > -15 {
+		t.Fatalf("rise then fall: drop %.1f ok %v", drop, ok)
+	}
+	if _, ok := dipAt(line(300, 100, 1).C, 299); ok {
+		t.Fatal("a steady rise is not a dip")
+	}
+	if _, ok := dipAt(line(300, 1000, -1).C, 299); ok {
+		t.Fatal("a stock that never rose is not a dip")
+	}
+	// Fell then recovered: every dip case is higher 3 months later.
+	for i := 0; i < 100; i++ {
+		c = append(c, 120+float64(i))
+	}
+	if st := backtestDips([]Series{{T: make([]int64, len(c)), C: c}}); st.N == 0 || st.Up3m != 100 {
+		t.Fatalf("dip backtest %+v", st)
+	}
+	if a := strings.Join(cliArgs("sonnet", "off", "sys", "WebSearch"), " "); !strings.Contains(a, "--tools WebSearch --system-prompt sys") || !strings.Contains(a, "--allowedTools WebSearch") {
+		t.Fatalf("web search args: %s", a)
 	}
 }

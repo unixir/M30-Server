@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -56,7 +57,11 @@ type settings struct {
 	ExcludeContract bool     `json:"excludeContract"`
 	Titles          []string `json:"titles"`
 	Locations       []string `json:"locations"`
+	SkipSources     []string `json:"skipSources"`
 }
+
+// boards are the job hunter's sources (its sources.go); the panel can turn each off.
+var boards = []string{"remotive", "remoteok", "himalayas", "weworkremotely", "arbeitnow", "hn", "adzuna", "jooble"}
 
 func cleanList(in []string) []string {
 	out := []string{}
@@ -87,7 +92,18 @@ func (s *Service) put(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "give at least one job title and one location")
 		return
 	}
+	skip := []string{}
+	for _, b := range in.SkipSources {
+		if slices.Contains(boards, b) && !slices.Contains(skip, b) {
+			skip = append(skip, b)
+		}
+	}
+	if len(skip) == len(boards) {
+		httpx.Error(w, 400, "keep at least one job board on")
+		return
+	}
 	m := s.readMap("config.json")
+	m["skipSources"] = skip
 	m["intervalHours"], m["minMatch"], m["paused"], m["excludeContract"] = in.IntervalHours, in.MinMatch, in.Paused, in.ExcludeContract
 	m["titles"], m["locations"] = in.Titles, in.Locations
 	b, _ := json.MarshalIndent(m, "", "  ")

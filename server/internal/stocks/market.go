@@ -103,8 +103,9 @@ func pct(a, b float64) float64 {
 
 // Metrics is one stock's numbers at the last close.
 type Metrics struct {
-	Price, Chg1d, Chg1w, Chg1m, RSI, SMA50, SMA200, High52, Drawdown float64
-	AsOf                                                             time.Time
+	Price, Chg1d, Chg1w, Chg1m, Chg3m, RSI, SMA50, SMA200, High52, Drawdown float64
+	AsOf                                                                    time.Time
+	Trend                                                                   string // up | down | flat
 }
 
 func metrics(s Series) Metrics {
@@ -114,7 +115,7 @@ func metrics(s Series) Metrics {
 	for _, v := range c[max(0, i-250):] {
 		hi = math.Max(hi, v)
 	}
-	return Metrics{Price: c[i], Chg1d: pct(c[i], back(1)), Chg1w: pct(c[i], back(5)), Chg1m: pct(c[i], back(21)),
+	return Metrics{Price: c[i], Chg1d: pct(c[i], back(1)), Chg1w: pct(c[i], back(5)), Chg1m: pct(c[i], back(21)), Chg3m: pct(c[i], back(63)), Trend: trend(c, i),
 		RSI: rsi(c, i), SMA50: sma(c, 50, i), SMA200: sma(c, 200, i), High52: hi, Drawdown: pct(c[i], hi), AsOf: time.Unix(s.T[i], 0)}
 }
 
