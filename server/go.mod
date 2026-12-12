@@ -94,3 +94,5 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 	zombiezen.com/go/sqlite v0.13.1 // indirect
 )
+
+replace github.com/fclairamb/ftpserverlib => ./third_party/ftpserverlib

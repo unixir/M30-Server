@@ -39,6 +39,8 @@ type Service struct {
 	Acc    *access.Service
 	Dur    func(path string) float64 // overrides ffprobe in tests
 	mu     sync.Mutex
+	jmu    sync.Mutex
+	jobs   map[string]string // movie rel path -> "running" or "failed: ..." for subtitle embedding
 }
 
 // LinkTTL is how long a stream link stays valid.
@@ -55,6 +57,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.HandleFunc("GET /subtitle/{token}/{path...}", s.subtitle)
 	mux.HandleFunc("GET /v/{code}", s.short)
 	mux.Handle("PUT /api/movies/subtitle", req(http.HandlerFunc(s.addSub)))
+	mux.Handle("POST /api/movies/embed", req(http.HandlerFunc(s.embed)))
 }
 
 // Token is an unguessable per-file id (used to name cached posters; it is not a credential).
@@ -74,7 +77,8 @@ type Movie struct {
 	Write    bool    `json:"write"`  // the user may delete / add subtitles
 	Resume   float64 `json:"resume"` // seconds into the movie where this user stopped (0 = none)
 	Duration float64 `json:"duration"`
-	Watched  int64   `json:"watched"` // unix time of the last progress save
+	Watched  int64   `json:"watched"`         // unix time of the last progress save
+	Embed    string  `json:"embed,omitempty"` // subtitle embedding: "running" or "failed: ..."
 }
 
 // signLink makes "<uid>.<expiry>.<hmac>": valid only for that user, that file and until the expiry.
@@ -127,7 +131,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 			// noresume: the web player reports its own exact position, so the byte-based estimate stays off.
 			Stream: "/stream/" + s.newToken(u.ID, rel) + "/" + escapePath(rel) + "?noresume=1",
 			Subs:   s.subsFor(p, u.ID), Write: chk.Can(rel, true),
-			Resume: pr.Pos, Duration: pr.Dur, Watched: pr.Updated,
+			Resume: pr.Pos, Duration: pr.Dur, Watched: pr.Updated, Embed: s.jobState(rel),
 		})
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].Mtime > out[j].Mtime })

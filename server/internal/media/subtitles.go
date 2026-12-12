@@ -24,6 +24,7 @@ const maxSubBytes = 5 << 20
 type Sub struct {
 	Label   string `json:"label"`
 	URL     string `json:"url"`
+	Path    string `json:"path"` // library-relative, names the file in an embed request
 	Default bool   `json:"default,omitempty"`
 }
 
@@ -64,7 +65,7 @@ func (s *Service) subsFor(p string, uid int64) []Sub {
 		}
 		rel, _ := filepath.Rel(s.Root, sp)
 		rel = filepath.ToSlash(rel)
-		subs = append(subs, Sub{Label: label, URL: "/subtitle/" + s.newToken(uid, rel) + "/" + escapePath(rel)})
+		subs = append(subs, Sub{Label: label, Path: rel, URL: "/subtitle/" + s.newToken(uid, rel) + "/" + escapePath(rel)})
 		return nil
 	})
 	sort.Slice(subs, func(i, j int) bool { return subs[i].Label < subs[j].Label })

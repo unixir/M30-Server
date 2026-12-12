@@ -29,6 +29,7 @@ export default function Movies() {
   }
   useEffect(() => {
     setLink(undefined)
+    setEmbedSub('')
     setOffer(playing?.resume ?? 0)
     lastSave.current = 0
     if (playing) getLink(playing).then(setLink).catch(() => {})
@@ -52,6 +53,19 @@ export default function Movies() {
       reload()
       toast('Subtitles added')
     } catch (e) { toast((e as Error).message, 'err') }
+  }
+  // Embedding runs on the phone for a few minutes; refresh until it finishes.
+  const running = data?.some((m) => m.embed === 'running')
+  useEffect(() => {
+    if (!running) return
+    const t = setInterval(reload, 5000)
+    return () => clearInterval(t)
+  }, [running]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [embedSub, setEmbedSub] = useState('')
+  const live = data?.find((m) => m.path === playing?.path) ?? playing // fresh embed state for the open movie
+  const embed = async (m: Movie) => {
+    const sub = embedSub || (m.subs.find((x) => x.default) ?? m.subs[0]).path
+    try { await api('/api/movies/embed', { body: { path: m.path, sub } }); toast('Adding the subtitle to the movie file…'); reload() } catch (e) { toast((e as Error).message, 'err') }
   }
   const ftp = `ftp://${location.hostname}:2121`
 
@@ -108,6 +122,7 @@ export default function Movies() {
                   <div className="min-w-0 flex-1">
                     <div className="line-clamp-2 text-sm font-medium leading-snug" title={m.path}>{m.name}</div>
                     <div className="text-xs text-zinc-500">{bytes(m.size)} · {date(m.mtime)}</div>
+                    {m.embed === 'running' && <div className="text-xs text-violet-300">Adding subtitles…</div>}
                   </div>
                   <div className="-ml-2 flex sm:ml-0">{/* under the title on phones, so the title keeps the width */}
                     <IconButton label="Copy VLC link" onClick={() => copyLink(m)}><Copy className="size-4" /></IconButton>
@@ -145,7 +160,7 @@ export default function Movies() {
             <div className="rounded-2xl border border-white/10 bg-white/5 p-3 text-sm">
               <div className="mb-1 text-zinc-400">Type on the TV (VLC → Open network stream):</div>
               <div className="font-mono text-base text-violet-200 select-all break-all">{link ? location.origin + link.short : '…'}</div>
-              <div className="text-xs text-zinc-500">VLC can't pick up subtitles from a stream link: add them in VLC (Subtitle menu) or play it here in the browser.</div>
+              <div className="text-xs text-zinc-500">VLC can't pick up subtitles from a stream link or FTP. “Embed subtitles for TV” puts the subtitle inside the movie file, then pick it in VLC's Subtitle menu.</div>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button icon={<Copy className="size-4" />} onClick={() => copyLink(playing)}>Copy VLC link</Button>
@@ -153,9 +168,21 @@ export default function Movies() {
                 <>
                   <input ref={subInput} type="file" accept=".srt,.vtt" multiple hidden onChange={(e) => { addSubs(playing, e.target.files); e.target.value = '' }} />
                   <Button icon={<Captions className="size-4" />} onClick={() => subInput.current?.click()}>Upload subtitle file</Button>
+                  {playing.subs.length > 1 && (
+                    <select aria-label="Subtitle to embed" value={embedSub} onChange={(e) => setEmbedSub(e.target.value)} className="h-10 rounded-2xl border border-white/[0.08] bg-white/[0.06] px-3 text-sm">
+                      <option value="">{(playing.subs.find((x) => x.default) ?? playing.subs[0]).label}</option>
+                      {playing.subs.filter((x) => !x.default).map((x) => <option key={x.path} value={x.path}>{x.label}</option>)}
+                    </select>
+                  )}
+                  {playing.subs.length > 0 && (
+                    <Button icon={<Tv className="size-4" />} loading={live?.embed === 'running'} disabled={running} onClick={() => embed(playing)}>
+                      {live?.embed === 'running' ? 'Embedding…' : 'Embed subtitles for TV'}
+                    </Button>
+                  )}
                 </>
               )}
             </div>
+            {live?.embed?.startsWith('failed') && <p className="text-xs text-rose-300">Embedding {live.embed}. The original movie was not changed.</p>}
           </div>
         )}
       </Modal>

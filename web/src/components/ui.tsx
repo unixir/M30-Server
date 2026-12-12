@@ -76,7 +76,7 @@ export function Modal({ open, onClose, title, children, wide }: { open: boolean;
         <motion.div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onMouseDown={onClose}>
           <motion.div
             role="dialog" aria-modal="true" aria-label={title}
-            className={cx('glass bg-zinc-900/80 rounded-3xl w-full p-6', wide ? 'max-w-5xl' : 'max-w-md')}
+            className={cx('glass bg-zinc-900/80 rounded-3xl w-full p-6 max-h-full overflow-y-auto', /* tall content (folder lists) scrolls instead of hiding the buttons */ wide ? 'max-w-5xl' : 'max-w-md')}
             initial={{ scale: 0.95, y: 10 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.95, y: 10 }}
             onMouseDown={(e) => e.stopPropagation()}
           >
