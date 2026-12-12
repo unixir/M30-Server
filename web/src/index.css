@@ -6,6 +6,8 @@
 }
 
 :root {
+  /* Every size is in rem, so this scales the whole interface; 16px and 14px both looked zoomed in. */
+  font-size: 75%;
   color-scheme: dark;
   background: var(--color-ink);
   -webkit-tap-highlight-color: transparent;
