@@ -196,13 +196,16 @@ type Item struct {
 }
 
 func (m *Manager) List() []Item {
+	// Lock before querying, the same order as tick: the DB has one connection, so the opposite order
+	// deadlocked (List held the connection waiting for mu, tick held mu waiting for the connection) and
+	// froze every login and FTP session.
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	rows, err := m.DB.Query(`SELECT id,name,status,error,added FROM torrents ORDER BY added DESC`)
 	if err != nil {
 		return nil
 	}
 	defer rows.Close()
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	out := []Item{}
 	for rows.Next() {
 		var it Item

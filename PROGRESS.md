@@ -118,6 +118,10 @@ All three scripts live in `deploy/phone/`. Ports: web + WebDAV `8080`, FTP `2121
 
 ## Gotchas learned the hard way
 
+**Server**
+- **The DB has one connection (`SetMaxOpenConns(1)`).** Never hold a query open while waiting for a lock, and take locks before the DB. On 2026-12-12 `torrent.List` (DB, then lock) and `torrent.tick` (lock, then DB) deadlocked; pages still loaded but every login (web and FTP) hung. Fixed, with `internal/torrent/deadlock_test.go`.
+- **Watchdog in `m30-start`:** `/healthz` now runs a DB query; after 3 failures in a row (~90 s) the app gets SIGQUIT (every goroutine's stack goes to `m30cloud.log`) and is restarted. tailscaled is restarted after 2 min of `tailscale status` failing. No daily phone reboot: a reboot is the riskiest thing this phone does, and the watchdog covers the failure that happened.
+
 **Phone and Android**
 - **Magisk v26+ (31.1 tested) hangs this phone at the Samsung logo** after its "additional setup" reboot. **Magisk v25.2 works. Never update Magisk**, don't install Magisk modules.
 - The Magisk app can't patch a hand-made AP tar; give it a plain `boot.img`.

@@ -23,8 +23,8 @@ import (
 	"m30cloud/internal/jobhunter"
 	"m30cloud/internal/media"
 	"m30cloud/internal/photos"
-	"m30cloud/internal/store"
 	"m30cloud/internal/stocks"
+	"m30cloud/internal/store"
 	"m30cloud/internal/sysinfo"
 	"m30cloud/internal/torrent"
 	"m30cloud/internal/webui"
@@ -109,7 +109,18 @@ func main() {
 	st.Routes(mux, au.Require)
 	si.Routes(mux, noGuest)
 	mux.Handle("/dav/", davHandler(data, movies, au, acc, ph))
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	// Runs a query: with one DB connection, a stuck connection freezes logins while static pages still load.
+	// m30-start restarts the app when this fails.
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		var one int
+		if err := db.QueryRowContext(ctx, `SELECT 1`).Scan(&one); err != nil {
+			http.Error(w, "database stuck: "+err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	})
 	mux.Handle("/", webui.Handler())
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
