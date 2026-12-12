@@ -38,3 +38,22 @@ func TestHasVideo(t *testing.T) {
 		}
 	}
 }
+
+func TestPromoteParts(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "Movie (2024)")
+	_ = os.Mkdir(sub, 0o755)
+	_ = os.WriteFile(filepath.Join(sub, "movie.mkv.part"), []byte("x"), 0o644)
+	_ = os.WriteFile(filepath.Join(sub, "keep.srt.part"), []byte("new"), 0o644)
+	_ = os.WriteFile(filepath.Join(sub, "keep.srt"), []byte("old"), 0o644)
+	if hasVideo(sub) {
+		t.Fatal("a .part file must not count as a video")
+	}
+	promoteParts(sub)
+	if !hasVideo(sub) {
+		t.Fatal("movie.mkv.part was not promoted")
+	}
+	if b, _ := os.ReadFile(filepath.Join(sub, "keep.srt")); string(b) != "old" {
+		t.Fatal("promotion overwrote an existing file")
+	}
+}

@@ -345,6 +345,7 @@ func (m *Manager) finishLocked(id int64, t *at.Torrent, now time.Time) {
 	m.dropLocked(id)
 	src := filepath.Join(m.Cfg.Incoming, name)
 	note := "no video found; left in incoming/"
+	promoteParts(src)
 	if hasVideo(src) {
 		if err := moveInto(src, m.Cfg.Movies); err != nil {
 			log.Printf("torrent: move %s: %v", name, err)
@@ -354,6 +355,22 @@ func (m *Manager) finishLocked(id int64, t *at.Torrent, now time.Time) {
 		note = ""
 	}
 	_, _ = m.DB.Exec(`UPDATE torrents SET status='done', completed=?, error=? WHERE id=?`, now.Unix(), note, id)
+}
+
+// promoteParts renames leftover "<file>.part" files under path to their real names. The storage
+// renames them as each file completes, but a torrent dropped right at completion can leave them behind.
+func promoteParts(path string) {
+	_ = filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".part") {
+			dst := strings.TrimSuffix(p, ".part")
+			if _, serr := os.Stat(dst); errors.Is(serr, os.ErrNotExist) {
+				if rerr := os.Rename(p, dst); rerr != nil {
+					log.Printf("torrent: promote %s: %v", p, rerr)
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // hasVideo reports whether path is a video file or a folder containing one.
