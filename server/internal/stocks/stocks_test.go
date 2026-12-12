@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -235,5 +236,30 @@ func TestDipPattern(t *testing.T) {
 	}
 	if a := strings.Join(cliArgs("sonnet", "off", "sys", "WebSearch"), " "); !strings.Contains(a, "--tools WebSearch --system-prompt sys") || !strings.Contains(a, "--allowedTools WebSearch") {
 		t.Fatalf("web search args: %s", a)
+	}
+}
+
+func TestChatKeepsTen(t *testing.T) {
+	db, _ := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	defer db.Close()
+	s := &Service{DB: db}
+	if len(s.chats()) != 0 {
+		t.Fatal("chat should start empty")
+	}
+	var cs []Chat
+	for i := 0; i < 12; i++ {
+		cs = append(cs, Chat{Q: strconv.Itoa(i)})
+	}
+	s.saveChats(cs[len(cs)-10:])
+	if got := s.chats(); len(got) != 10 || got[0].Q != "2" {
+		t.Fatalf("history %+v", got)
+	}
+	rr := httptest.NewRecorder()
+	s.chat(rr, httptest.NewRequest("POST", "/api/stocks/ask", strings.NewReader(`{"q":"  "}`)))
+	if rr.Code != 400 {
+		t.Fatalf("empty question: %d", rr.Code)
+	}
+	if f := s.facts(nil, nil, nil, 0); strings.Contains(f, "Return exactly") {
+		t.Fatal("facts must not carry the brief's instructions")
 	}
 }

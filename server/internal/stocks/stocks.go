@@ -48,7 +48,7 @@ type cached struct {
 	at time.Time
 }
 
-var defaults = map[string]string{"stocks_times": "07:00,23:30", "stocks_model": "haiku", "stocks_target": "5000", "stocks_effort": "off", "stocks_dips": "null"}
+var defaults = map[string]string{"stocks_times": "07:00,23:30", "stocks_model": "haiku", "stocks_target": "5000", "stocks_effort": "off", "stocks_dips": "null", "stocks_chat": "[]"}
 
 func (s *Service) setting(k string) string {
 	var v string
@@ -74,6 +74,8 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("PUT /api/stocks/settings", admin(s.putSettings))
 	mux.Handle("POST /api/stocks/run", admin(s.runNow))
 	mux.Handle("POST /api/stocks/dips", admin(s.dipsNow))
+	mux.Handle("POST /api/stocks/ask", admin(s.chat))
+	mux.Handle("DELETE /api/stocks/ask", admin(s.clearChat))
 	mux.Handle("GET /api/stocks/briefs", admin(s.briefs))
 }
 
@@ -267,7 +269,7 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{
 		"rows": rows, "total": total, "invested": invested, "running": running, "lastError": lastErr,
 		"times": s.setting("stocks_times"), "model": s.setting("stocks_model"), "effort": s.setting("stocks_effort"), "target": s.setting("stocks_target"),
-		"rules": s.ruleStats(stats), "usage": s.usage(), "dips": json.RawMessage(s.setting("stocks_dips")), "dipRunning": dipRunning,
+		"rules": s.ruleStats(stats), "usage": s.usage(), "dips": json.RawMessage(s.setting("stocks_dips")), "chat": json.RawMessage(s.setting("stocks_chat")), "dipRunning": dipRunning,
 	})
 }
 
@@ -652,6 +654,12 @@ func f1(v float64) string { return strconv.FormatFloat(v, 'f', 1, 64) }
 
 // prompt is deliberately compact (one line per stock, a few hundred tokens in all).
 func (s *Service) prompt(rows []Row, sigs []Signal, live map[string]RuleView, total float64) string {
+	return s.facts(rows, sigs, live, total) + `Compare holdings with the watchlist by trend: a holding in a downtrend is worth swapping for a watchlist stock in an uptrend only if the measured rate clearly beats chance. Give one verdict per symbol in SIGNALS. action: sell|trim|hold|add|buy|switch (you may override a weak signal with hold). switch = sell q shares of s and put the money into "into" (a WATCHLIST symbol). qty: whole shares to sell (at most the qty held) or to buy (cash for buys comes from sells or new money; keep any one stock under 35% of the portfolio). Return exactly:
+{"summary":"<=70 words, plain English","verdicts":[{"s":"SYM","a":"hold","q":0,"into":"","why":"<=15 words"}]}`
+}
+
+// facts is the portfolio as compact tables, shared by the brief and the chat.
+func (s *Service) facts(rows []Row, sigs []Signal, live map[string]RuleView, total float64) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Portfolio ₹%.0f. Goal: about ₹%s a month without big losses.\n", total, s.setting("stocks_target"))
 	b.WriteString("HOLDINGS sym|qty|avg|price|gain%|weight%|1w%|1m%|3m%|trend|rsi|vs50d%|vs200d%|from52wHigh%\n")
@@ -676,8 +684,6 @@ func (s *Service) prompt(rows []Row, sigs []Signal, live map[string]RuleView, to
 		}
 		fmt.Fprintf(&b, "%s|%s|%s|%s (%d) vs %s\n", g.Symbol, g.Rule, act, f1(v.Rate), v.N, f1(v.Base))
 	}
-	b.WriteString(`Compare holdings with the watchlist by trend: a holding in a downtrend is worth swapping for a watchlist stock in an uptrend only if the measured rate clearly beats chance. Give one verdict per symbol in SIGNALS. action: sell|trim|hold|add|buy|switch (you may override a weak signal with hold). switch = sell q shares of s and put the money into "into" (a WATCHLIST symbol). qty: whole shares to sell (at most the qty held) or to buy (cash for buys comes from sells or new money; keep any one stock under 35% of the portfolio). Return exactly:
-{"summary":"<=70 words, plain English","verdicts":[{"s":"SYM","a":"hold","q":0,"into":"","why":"<=15 words"}]}`)
 	return b.String()
 }
 
