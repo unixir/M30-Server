@@ -104,13 +104,21 @@ type DipScan struct {
 }
 
 func (s *Service) dipsNow(w http.ResponseWriter, _ *http.Request) {
+	if err := s.startDips(); err != nil {
+		httpx.Error(w, 409, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+// startDips begins a dip search in the background, unless one is already running.
+func (s *Service) startDips() error {
 	s.mu.Lock()
 	busy := s.dipRunning
 	s.dipRunning = true
 	s.mu.Unlock()
 	if busy {
-		httpx.Error(w, 409, "a dip search is already running")
-		return
+		return errors.New("a dip search is already running")
 	}
 	go func() {
 		d, err := s.findDips(context.Background())
@@ -125,7 +133,7 @@ func (s *Service) dipsNow(w http.ResponseWriter, _ *http.Request) {
 		s.dipRunning = false
 		s.mu.Unlock()
 	}()
-	w.WriteHeader(http.StatusAccepted)
+	return nil
 }
 
 const dipSystem = `You research Indian large-cap stocks (NSE) for one retail investor. Use web search to find out why each candidate fell. Use only the numbers given for prices; do not invent probabilities. Answer with JSON only.`

@@ -263,3 +263,68 @@ func TestChatKeepsTen(t *testing.T) {
 		t.Fatal("facts must not carry the brief's instructions")
 	}
 }
+
+func TestParseActions(t *testing.T) {
+	text, acts := parseActions("Added both.\nACTIONS: [{\"op\":\"watch_add\",\"symbol\":\"TCS\"},{\"op\":\"rm_rf\"},{\"op\":\"holding_set\",\"symbol\":\"INFY\",\"qty\":5,\"avg\":1500}]")
+	if text != "Added both." || len(acts) != 2 || acts[1].Qty != 5 {
+		t.Fatalf("%q %+v", text, acts)
+	}
+	if text, acts := parseActions("No change needed."); text != "No change needed." || acts != nil {
+		t.Fatalf("%q %+v", text, acts)
+	}
+	if text, acts := parseActions("Oops ACTIONS: [broken"); acts != nil || !strings.Contains(text, "ACTIONS") {
+		t.Fatalf("broken list should leave the answer alone: %q %+v", text, acts)
+	}
+}
+
+func TestApplyActionsAllOrNothing(t *testing.T) {
+	db, _ := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	defer db.Close()
+	s := &Service{DB: db}
+	_ = s.writeHoldings([]Holding{{Symbol: "AAA", Qty: 10, Avg: 100}, {Symbol: "BBB", Qty: 1, Avg: 50}})
+	_ = s.writeWatch([]string{"WWW", "XXX"})
+	// A bad time must stop every change, not just its own.
+	if err := s.applyActions(context.Background(), []Action{{Op: "watch_remove", Symbol: "WWW"}, {Op: "set_times", Value: "25:00"}}); err == nil {
+		t.Fatal("bad time accepted")
+	}
+	if _, ws, _ := s.holdings(); len(ws) != 2 {
+		t.Fatalf("watchlist changed by a failed apply: %v", ws)
+	}
+	err := s.applyActions(context.Background(), []Action{
+		{Op: "watch_remove", Symbol: "www"}, {Op: "holding_set", Symbol: "AAA", Qty: 12, Avg: 95}, {Op: "holding_remove", Symbol: "BBB"},
+		{Op: "watch_add", Symbol: "BBB"}, {Op: "set_goal", Value: "7000"}, {Op: "set_times", Value: "08:00, 22:00"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs, ws, _ := s.holdings()
+	if len(hs) != 1 || hs[0] != (Holding{Symbol: "AAA", Qty: 12, Avg: 95}) || strings.Join(ws, ",") != "BBB,XXX" {
+		t.Fatalf("holdings %+v watch %v", hs, ws)
+	}
+	if s.setting("stocks_target") != "7000" || s.setting("stocks_times") != "08:00,22:00" {
+		t.Fatal("settings not saved")
+	}
+	if err := s.applyActions(context.Background(), []Action{{Op: "holding_set", Symbol: "AAA", Qty: -1}}); err == nil {
+		t.Fatal("negative quantity accepted")
+	}
+}
+
+func TestApplyChatOnce(t *testing.T) {
+	db, _ := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	defer db.Close()
+	s := &Service{DB: db}
+	_ = s.writeWatch([]string{"WWW"})
+	at := time.Date(2026, 12, 15, 10, 0, 0, 123, time.UTC)
+	s.saveChats([]Chat{{At: at, Q: "drop it", Actions: []Action{{Op: "watch_remove", Symbol: "WWW"}}}})
+	body := `{"at":"` + at.Format(time.RFC3339Nano) + `","apply":true}`
+	for i, want := range []int{200, 409} { // a second tap must not apply twice
+		rr := httptest.NewRecorder()
+		s.applyChat(rr, httptest.NewRequest("POST", "/api/stocks/ask/apply", strings.NewReader(body)))
+		if rr.Code != want {
+			t.Fatalf("tap %d: %d %s", i, rr.Code, rr.Body)
+		}
+	}
+	if _, ws, _ := s.holdings(); len(ws) != 0 || s.chats()[0].Status != "applied" {
+		t.Fatalf("watch %v status %q", ws, s.chats()[0].Status)
+	}
+}

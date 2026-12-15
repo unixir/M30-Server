@@ -1,4 +1,4 @@
-import { MessageSquare, Pencil, Play, Plus, Save, Search, Send, Trash2, TrendingUp } from 'lucide-react'
+import { Check, ImagePlus, MessageSquare, Pencil, Play, Plus, Save, Search, Send, Trash2, TrendingUp, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
@@ -9,7 +9,8 @@ type Signal = { symbol: string; rule: string; action: string; into?: string }
 type Row = { symbol: string; qty: number; avg: number; Price: number; Chg1d: number; Chg1m: number; Chg3m: number; Trend: string; RSI: number; value: number; gain: number; weight: number; held: boolean; error?: string; signals: Signal[] | null }
 type Rule = { rule: string; action: string; desc: string; n: number; rate: number; base: number; liveN: number; liveHits: number; liveRate: number }
 type Data = { rows: Row[]; total: number; invested: number; running: boolean; lastError: string; times: string; model: string; effort: string; target: string; rules: Rule[]; usage: { calls: number; input: number; output: number }; dips: DipScan | null; dipRunning: boolean; chat: Chat[] }
-type Chat = { at: string; q: string; a: string; tokensIn: number; tokensOut: number }
+type Action = { op: string; symbol?: string; qty?: number; avg?: number; value?: string }
+type Chat = { at: string; q: string; a: string; tokensIn: number; tokensOut: number; images?: number; actions?: Action[]; status?: string; applyErr?: string }
 type DipScan = { at: string; summary: string; picks: { symbol: string; price: number; high: number; drop: number; why: string; risk: string }[]; scanned: number; candidates: number; stats: { n: number; up4w: number; up3m: number; base3m: number }; tokensIn: number; tokensOut: number; error?: string }
 type Verdict = { symbol: string; action: string; qty: number; why: string; rule?: string; rate: number; n: number; base: number; liveN: number; liveRate: number; price: number; into?: string; intoQty?: number; intoPrice?: number }
 type Brief = { at: string; slot: string; summary: string; verdicts: Verdict[]; total: number; tokensIn: number; tokensOut: number; error?: string }
@@ -113,11 +114,12 @@ function HoldingsCard({ data, reload }: { data?: Data; reload: () => void }) {
   const [watch, setWatch] = useState('')
   const [busy, setBusy] = useState(false)
   const loaded = !!data
+  // Refill only when the saved holdings change (the analyst applied changes); polls with the same holdings keep edits.
+  const serverHold = JSON.stringify(data?.rows.filter((r) => r.held).map((r) => [r.symbol, r.qty, r.avg]) ?? null)
   useEffect(() => {
     if (!data) return
     setRows(data.rows.filter((r) => r.held).map((r) => ({ symbol: r.symbol, qty: String(r.qty), avg: String(r.avg) })))
-    setWatch(data.rows.filter((r) => !r.held).map((r) => r.symbol).join(', '))
-  }, [loaded]) // eslint-disable-line react-hooks/exhaustive-deps -- fill the form once; later polls must not wipe edits
+  }, [serverHold]) // eslint-disable-line react-hooks/exhaustive-deps
   const serverWatch = data?.rows.filter((r) => !r.held).map((r) => r.symbol).join(', ') ?? ''
   useEffect(() => { if (loaded) setWatch(serverWatch) }, [serverWatch]) // eslint-disable-line react-hooks/exhaustive-deps -- the dip finder or prune button changed the list
   const losers = data?.rows.filter((r) => !r.held && !r.error && r.Trend === 'down') ?? []
@@ -320,39 +322,121 @@ function DipCard({ data, reload }: { data?: Data; reload: () => void }) {
   )
 }
 
-// Ask Claude about the portfolio. Each question is one Claude call (about 2–3K tokens; more if it searches the news).
+// Screenshots go to Claude at most 1568 px on the long side (the size Claude reads them at), as JPEG.
+const shrink = (f: File) => new Promise<{ type: string; data: string; url: string }>((done, fail) => {
+  const img = new Image()
+  const src = URL.createObjectURL(f)
+  img.onload = () => {
+    const k = Math.min(1, 1568 / Math.max(img.width, img.height))
+    const c = document.createElement('canvas')
+    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k)
+    c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
+    const url = c.toDataURL('image/jpeg', 0.85)
+    URL.revokeObjectURL(src)
+    done({ type: 'image/jpeg', data: url.split(',')[1], url })
+  }
+  img.onerror = () => { URL.revokeObjectURL(src); fail(new Error(`${f.name} is not an image`)) }
+  img.src = src
+})
+
+const actionText = (a: Action) => ({
+  watch_add: `Add ${a.symbol} to the watchlist`,
+  watch_remove: `Remove ${a.symbol} from the watchlist`,
+  holding_set: `Holding ${a.symbol}: ${a.qty} share${a.qty === 1 ? '' : 's'} at ${inr(a.avg ?? 0)} average`,
+  holding_remove: `Remove holding ${a.symbol}`,
+  set_goal: `Set the monthly goal to ${inr(Number(a.value))}`,
+  set_times: `Run briefs at ${a.value}`,
+  run_brief: 'Run a brief now',
+  find_dips: 'Start the dip finder (uses many tokens)',
+}[a.op] ?? a.op)
+
+// The changes one answer proposes. Nothing changes until Apply; the server applies all of them or none.
+function Proposed({ c, onDone }: { c: Chat; onDone: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const decide = async (apply: boolean) => {
+    setBusy(true)
+    try { await api('/api/stocks/ask/apply', { body: { at: c.at, apply } }); toast(apply ? 'Changes applied' : 'Dismissed') } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false); onDone() }
+  }
+  return (
+    <div className="mt-2 rounded-xl bg-black/20 p-3">
+      <div className="mb-1 text-zinc-400">{c.status === 'applied' ? 'Applied:' : c.status === 'dismissed' ? 'Dismissed:' : 'Proposed changes:'}</div>
+      <ul className="space-y-0.5 text-zinc-200">{c.actions!.map((a, i) => <li key={i}>• {actionText(a)}</li>)}</ul>
+      {c.applyErr && <p className="mt-1 text-rose-300">Not applied: {c.applyErr}</p>}
+      {!c.status && (
+        <div className="mt-2 flex gap-2">
+          <Button variant="primary" icon={<Check className="size-4" />} loading={busy} onClick={() => decide(true)}>Apply</Button>
+          <Button icon={<X className="size-4" />} disabled={busy} onClick={() => decide(false)}>Dismiss</Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// Ask Claude about the portfolio, optionally with screenshots. Older questions fold up; tap one to read its answer.
 function ChatCard({ data, reload }: { data?: Data; reload: () => void }) {
   const [q, setQ] = useState('')
+  const [imgs, setImgs] = useState<{ type: string; data: string; url: string }[]>([])
   const [busy, setBusy] = useState(false)
   const [mine, setMine] = useState<Chat | null>(null) // shown at once, before the next poll brings the history
   const hist = data?.chat ?? []
   const shown = mine && !hist.some((c) => c.at === mine.at) ? [...hist, mine] : hist
+  const add = async (files: FileList | File[]) => {
+    const list = [...files].filter((f) => f.type.startsWith('image/'))
+    if (imgs.length + list.length > 4) toast('At most 4 screenshots per question', 'err')
+    try { const got = await Promise.all(list.slice(0, 4 - imgs.length).map(shrink)); setImgs((p) => [...p, ...got].slice(0, 4)) } catch (e) { toast((e as Error).message, 'err') }
+  }
   const send = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!q.trim()) return
     setBusy(true)
-    try { setMine(await api<Chat>('/api/stocks/ask', { method: 'POST', body: { q } })); setQ(''); reload() } catch (err) { toast((err as Error).message, 'err') } finally { setBusy(false) }
+    try {
+      setMine(await api<Chat>('/api/stocks/ask', { body: { q, images: imgs.map(({ type, data }) => ({ type, data })) } }))
+      setQ(''); setImgs([]); reload()
+    } catch (err) { toast((err as Error).message, 'err') } finally { setBusy(false) }
   }
   const clear = async () => { try { await api('/api/stocks/ask', { method: 'DELETE' }); setMine(null); reload() } catch (err) { toast((err as Error).message, 'err') } }
+  const newest = shown[shown.length - 1]?.at
   return (
     <Card className="p-4 sm:p-6 xl:col-span-2">
       <div className="mb-1 flex items-center gap-2">
         <h2 className="flex items-center gap-2 font-semibold"><span className="rounded-xl bg-violet-500/15 p-1.5 text-violet-300"><MessageSquare className="size-4" /></span>Ask the analyst</h2>
         {shown.length > 0 && <Button className="ml-auto" onClick={clear}>Clear</Button>}
       </div>
-      <p className="mb-3 text-sm text-zinc-400">Ask about your holdings, watchlist or the latest brief, e.g. “Why switch TMPV to ETERNAL?” Claude sees the same numbers as the brief and can look up recent news. Each question uses about 2–3K tokens.</p>
-      <form onSubmit={send} className="flex gap-2">
-        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ask a question…" maxLength={1000} className="min-w-0 flex-1" aria-label="Question for the analyst" />
-        <Button type="submit" variant="primary" icon={<Send className="size-4" />} loading={busy}>Ask</Button>
+      <p className="mb-3 text-sm text-zinc-400">Ask about your holdings, watchlist or the latest brief, or attach screenshots (e.g. from Groww) and say what to do: “shortlist good ones and add them to my watchlist”, “update my holdings from this”. Changes it proposes wait for you to tap Apply. Each question uses about 2–3K tokens, more with screenshots.</p>
+      <form onSubmit={send} className="space-y-2">
+        <div className="flex gap-2">
+          <Input value={q} onChange={(e) => setQ(e.target.value)} onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); add(e.clipboardData.files) } }} placeholder="Ask a question… (you can paste a screenshot)" maxLength={1000} className="min-w-0 flex-1" aria-label="Question for the analyst" />
+          <label className={cx('inline-flex h-10 shrink-0 cursor-pointer items-center justify-center rounded-2xl border border-white/[0.08] bg-white/[0.06] px-3 hover:bg-white/[0.12]', imgs.length >= 4 && 'pointer-events-none opacity-50')} title="Attach screenshots (up to 4)">
+            <ImagePlus className="size-4" /><span className="sr-only">Attach screenshots</span>
+            <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => { if (e.target.files) add(e.target.files); e.target.value = '' }} />
+          </label>
+          <Button type="submit" variant="primary" icon={<Send className="size-4" />} loading={busy}>Ask</Button>
+        </div>
+        {imgs.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {imgs.map((im, i) => (
+              <div key={i} className="relative">
+                <img src={im.url} alt={`Screenshot ${i + 1}`} className="h-16 w-16 rounded-xl object-cover" />
+                <button type="button" aria-label={`Remove screenshot ${i + 1}`} onClick={() => setImgs(imgs.filter((_, j) => j !== i))} className="absolute -right-1.5 -top-1.5 grid size-5 cursor-pointer place-items-center rounded-full bg-zinc-800 text-zinc-200 hover:bg-rose-500"><X className="size-3" /></button>
+              </div>
+            ))}
+          </div>
+        )}
       </form>
       {busy && <p className="mt-3 text-sm text-zinc-400">Thinking… this can take up to a minute.</p>}
-      <div className="mt-3 space-y-3">
+      <div className="mt-3 space-y-2">
         {[...shown].reverse().map((c) => (
-          <div key={c.at} className="rounded-2xl bg-white/[0.04] p-3 text-sm">
-            <div className="font-medium text-zinc-200">{c.q}</div>
-            <div className="mt-1 whitespace-pre-wrap leading-relaxed text-zinc-300">{c.a}</div>
+          <details key={c.at} open={c.at === newest} className="group rounded-2xl bg-white/[0.04] p-3 text-sm">
+            <summary className="flex cursor-pointer list-none items-start gap-2 font-medium text-zinc-200">
+              <span className="text-zinc-500 transition-transform group-open:rotate-90">›</span>
+              <span className="min-w-0 flex-1">{c.q}</span>
+              {!!c.images && <span className="shrink-0 text-xs text-zinc-500">{c.images} 📷</span>}
+              {c.actions?.length && !c.status ? <span className="shrink-0 rounded-full bg-amber-500/20 px-2 text-xs text-amber-200">changes to review</span> : null}
+            </summary>
+            <div className="mt-2 whitespace-pre-wrap leading-relaxed text-zinc-300">{c.a}</div>
+            {!!c.actions?.length && <Proposed c={c} onDone={() => { setMine(null); reload() }} />}
             <div className="mt-1 text-sm text-zinc-400">{new Date(c.at).toLocaleString()} · {c.tokensIn + c.tokensOut} tokens</div>
-          </div>
+          </details>
         ))}
       </div>
     </Card>

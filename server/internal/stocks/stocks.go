@@ -76,6 +76,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("POST /api/stocks/dips", admin(s.dipsNow))
 	mux.Handle("POST /api/stocks/ask", admin(s.chat))
 	mux.Handle("DELETE /api/stocks/ask", admin(s.clearChat))
+	mux.Handle("POST /api/stocks/ask/apply", admin(s.applyChat))
 	mux.Handle("GET /api/stocks/briefs", admin(s.briefs))
 }
 
@@ -301,24 +302,27 @@ func (s *Service) putHoldings(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[h.Symbol] = true
 	}
-	tx, err := s.DB.Begin()
-	if err != nil {
-		httpx.Error(w, 500, err.Error())
-		return
-	}
-	defer tx.Rollback()
-	_, _ = tx.Exec(`DELETE FROM stock_holdings`)
-	for _, h := range in.Holdings {
-		if _, err := tx.Exec(`INSERT INTO stock_holdings(symbol, qty, avg) VALUES(?,?,?)`, h.Symbol, h.Qty, h.Avg); err != nil {
-			httpx.Error(w, 500, err.Error())
-			return
-		}
-	}
-	if err := tx.Commit(); err != nil {
+	if err := s.writeHoldings(in.Holdings); err != nil {
 		httpx.Error(w, 500, err.Error())
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// writeHoldings replaces all holdings; callers have resolved and checked them.
+func (s *Service) writeHoldings(hs []Holding) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, _ = tx.Exec(`DELETE FROM stock_holdings`)
+	for _, h := range hs {
+		if _, err := tx.Exec(`INSERT INTO stock_holdings(symbol, qty, avg) VALUES(?,?,?)`, h.Symbol, h.Qty, h.Avg); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Service) putWatch(w http.ResponseWriter, r *http.Request) {
@@ -342,42 +346,64 @@ func (s *Service) putWatch(w http.ResponseWriter, r *http.Request) {
 		}
 		clean = append(clean, sym)
 	}
-	tx, err := s.DB.Begin()
-	if err != nil {
-		httpx.Error(w, 500, err.Error())
-		return
-	}
-	defer tx.Rollback()
-	_, _ = tx.Exec(`DELETE FROM stock_watch`)
-	for _, x := range clean {
-		_, _ = tx.Exec(`INSERT OR IGNORE INTO stock_watch(symbol) VALUES(?)`, x)
-	}
-	if err := tx.Commit(); err != nil {
+	if err := s.writeWatch(clean); err != nil {
 		httpx.Error(w, 500, err.Error())
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// writeWatch replaces the watchlist with resolved symbols.
+func (s *Service) writeWatch(syms []string) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, _ = tx.Exec(`DELETE FROM stock_watch`)
+	for _, x := range syms {
+		_, _ = tx.Exec(`INSERT OR IGNORE INTO stock_watch(symbol) VALUES(?)`, x)
+	}
+	return tx.Commit()
+}
+
 var timeRe = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
+
+// cleanTimes checks "07:00, 23:30" (1 to 4 times) and returns it tidied.
+func cleanTimes(in string) (string, error) {
+	var ts []string
+	for _, t := range strings.Split(in, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			if !timeRe.MatchString(t) {
+				return "", fmt.Errorf("time %q: use 24-hour HH:MM, e.g. 07:00", t)
+			}
+			ts = append(ts, t)
+		}
+	}
+	if len(ts) == 0 || len(ts) > 4 {
+		return "", errors.New("give 1 to 4 run times")
+	}
+	return strings.Join(ts, ","), nil
+}
+
+func validTarget(t string) bool {
+	n, err := strconv.Atoi(t)
+	return err == nil && n >= 0 && n <= 10_000_000
+}
+
+func (s *Service) putSetting(k, v string) error {
+	_, err := s.DB.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v)
+	return err
+}
 
 func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct{ Times, Model, Effort, Target string }
 	if !httpx.Read(w, r, &in) {
 		return
 	}
-	var ts []string
-	for _, t := range strings.Split(in.Times, ",") {
-		if t = strings.TrimSpace(t); t != "" {
-			if !timeRe.MatchString(t) {
-				httpx.Error(w, 400, fmt.Sprintf("time %q: use 24-hour HH:MM, e.g. 07:00", t))
-				return
-			}
-			ts = append(ts, t)
-		}
-	}
-	if len(ts) == 0 || len(ts) > 4 {
-		httpx.Error(w, 400, "give 1 to 4 run times")
+	times, err := cleanTimes(in.Times)
+	if err != nil {
+		httpx.Error(w, 400, err.Error())
 		return
 	}
 	if !models[in.Model] {
@@ -391,12 +417,12 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "effort must be off, low, medium, high, xhigh or max")
 		return
 	}
-	if n, err := strconv.Atoi(in.Target); err != nil || n < 0 || n > 10_000_000 {
+	if !validTarget(in.Target) {
 		httpx.Error(w, 400, "monthly target must be a whole number of rupees")
 		return
 	}
-	for k, v := range map[string]string{"stocks_times": strings.Join(ts, ","), "stocks_model": in.Model, "stocks_effort": in.Effort, "stocks_target": in.Target} {
-		if _, err := s.DB.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); err != nil {
+	for k, v := range map[string]string{"stocks_times": times, "stocks_model": in.Model, "stocks_effort": in.Effort, "stocks_target": in.Target} {
+		if err := s.putSetting(k, v); err != nil {
 			httpx.Error(w, 500, err.Error())
 			return
 		}
@@ -779,6 +805,18 @@ func (s *Service) usage() map[string]int {
 // ask runs the Claude Code CLI once, logged in with CLAUDE_CODE_OAUTH_TOKEN (the subscription token the job hunter
 // uses), with only the given tools (none for the brief).
 func (s *Service) ask(ctx context.Context, system, prompt, tools string, timeout time.Duration) (string, int, int, error) {
+	return s.askWith(ctx, system, prompt, tools, timeout, nil)
+}
+
+// Image is one screenshot sent with a chat question: a MIME type and base64 data.
+type Image struct {
+	Type string `json:"type"`
+	Data string `json:"data"`
+}
+
+// askWith is ask with screenshots. They go inside the prompt as image blocks (stream-json input), so Claude
+// never needs a file-reading tool that could also reach other files on the phone.
+func (s *Service) askWith(ctx context.Context, system, prompt, tools string, timeout time.Duration, imgs []Image) (string, int, int, error) {
 	token := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")
 	if b, err := os.ReadFile(filepath.Join(s.JobHunterDir, ".env")); err == nil && s.JobHunterDir != "" {
 		for _, l := range strings.Split(string(b), "\n") {
@@ -799,8 +837,20 @@ func (s *Service) ask(ctx context.Context, system, prompt, tools string, timeout
 	if err := os.MkdirAll(s.Work, 0o755); err != nil {
 		return "", 0, 0, err
 	}
-	cmd := exec.CommandContext(ctx, bin, cliArgs(s.setting("stocks_model"), s.setting("stocks_effort"), system, tools)...)
-	cmd.Dir, cmd.Stdin = s.Work, strings.NewReader(prompt)
+	args := cliArgs(s.setting("stocks_model"), s.setting("stocks_effort"), system, tools)
+	stdin := prompt
+	if len(imgs) > 0 {
+		args[2] = "stream-json" // the --output-format value; stream-json input requires it
+		args = append(args, "--input-format", "stream-json", "--verbose")
+		content := []map[string]any{{"type": "text", "text": prompt}}
+		for _, im := range imgs {
+			content = append(content, map[string]any{"type": "image", "source": map[string]string{"type": "base64", "media_type": im.Type, "data": im.Data}})
+		}
+		b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}})
+		stdin = string(b) + "\n"
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir, cmd.Stdin = s.Work, strings.NewReader(stdin)
 	cmd.Env = append(os.Environ(), "CLAUDE_CODE_OAUTH_TOKEN="+token)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -820,7 +870,15 @@ func (s *Service) ask(ctx context.Context, system, prompt, tools string, timeout
 			} `json:"output_tokens_details"`
 		} `json:"usage"`
 	}
-	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
+	res := out.Bytes()
+	if len(imgs) > 0 { // stream-json: one event per line, the answer is the "result" one
+		for _, l := range bytes.Split(res, []byte("\n")) {
+			if bytes.Contains(l, []byte(`"type":"result"`)) {
+				res = l
+			}
+		}
+	}
+	if err := json.Unmarshal(res, &r); err != nil {
 		return "", 0, 0, fmt.Errorf("claude: unreadable output: %.200s", out.String())
 	}
 	in := r.U.Input + r.U.CacheWrite + r.U.CacheRead
