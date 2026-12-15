@@ -5,7 +5,7 @@ import { useUser } from '../App'
 import { Button, Card, Empty, Input, Modal, PageHeader, toast } from '../components/ui'
 import { api, bytes, fileUrl, useApi, type Entry } from '../lib/api'
 
-type Job = { ID: string; Title: string; Company: string; Location: string; URL: string; Status: string; Match: number; ApplyEmail: string; RemoteIntl: boolean; Folder: string; Seen: string; Reason: string }
+type Job = { ID: string; Title: string; Company: string; Location: string; URL: string; Status: string; Match: number; ApplyEmail: string; RemoteIntl: boolean; Folder: string; Seen: string; Reason: string; MakeErr: string; Pending: string[] | null }
 
 export default function JobHunter() {
   const { user } = useUser()
@@ -23,8 +23,12 @@ export default function JobHunter() {
 
 // Matches first, with the apply link; "ready" ones have a resume folder in Drive > Jobs.
 function JobsList() {
-  const { data } = useApi<Job[]>('/api/jobhunter/jobs')
-  const [open, setOpen] = useState<Job>()
+  const [busy, setBusy] = useState(false)
+  const { data, reload } = useApi<Job[]>('/api/jobhunter/jobs', busy ? 5000 : undefined) // poll only while a file is being made
+  useEffect(() => setBusy(!!data?.some((j) => j.Pending?.length)), [data])
+  const [openId, setOpenId] = useState<string>()
+  const open = data?.find((j) => j.ID === openId)
+  const setOpen = (j?: Job) => setOpenId(j?.ID)
   return (
     <Card className="p-6">
       <h2 className="mb-4 flex items-center gap-2 font-semibold"><span className="rounded-xl bg-violet-500/15 p-1.5 text-violet-300"><Mailbox className="size-4" /></span>Jobs found{data ? ` (${data.length})` : ''}</h2>
@@ -43,7 +47,8 @@ function JobsList() {
                     {j.ApplyEmail && <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-violet-200">email: {j.ApplyEmail}</span>}
                     {j.RemoteIntl && <span className="rounded-full bg-cyan-500/20 px-2 py-0.5 text-cyan-200">remote, open to India</span>}
                     {j.Status === 'ready' && <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-emerald-200">resume ready: Drive → Jobs → {j.Folder}</span>}
-                    {j.Status === 'match' && <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-amber-200">resume pending</span>}
+                    {j.Pending?.length ? <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-violet-200">creating {j.Pending.join(' + ').replace('cover', 'cover letter')}…</span>
+                      : j.Status === 'match' && <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-amber-200">no resume yet: open to create</span>}
                     {j.Status === 'low' && <span className="rounded-full bg-white/10 px-2 py-0.5 text-zinc-300">below your match level</span>}
                   </div>
                   {j.Reason && <div className="mt-1 text-xs text-zinc-500">{j.Reason}</div>}
@@ -54,15 +59,30 @@ function JobsList() {
           ))}
         </ul>
       )}
-      <Modal open={!!open} onClose={() => setOpen(undefined)} title={open?.Title}>{open && <JobDetails j={open} />}</Modal>
+      <Modal open={!!open} onClose={() => setOpen(undefined)} title={open?.Title}>{open && <JobDetails j={open} reload={reload} />}</Modal>
     </Card>
   )
 }
 
 // One job: what the hunter knows, the posting link, and the files it prepared in Drive > Jobs > <folder>.
-function JobDetails({ j }: { j: Job }) {
+function JobDetails({ j, reload }: { j: Job; reload: () => void }) {
   const dir = j.Folder ? `drive/Jobs/${j.Folder}` : null // drive paths start at the user home (drive/, photos/)
-  const { data: files, error } = useApi<Entry[]>(dir && `/api/files?path=${encodeURIComponent(dir)}`)
+  const { data: files, error, reload: reloadFiles } = useApi<Entry[]>(dir && `/api/files?path=${encodeURIComponent(dir)}`)
+  const pending = j.Pending ?? []
+  useEffect(() => { reloadFiles() }, [pending.length, reloadFiles]) // a finished request adds a file
+  const canMake = j.Status === 'match' || j.Status === 'ready'
+  const make = async (kind: string) => {
+    try { await api('/api/jobhunter/make', { body: { id: j.ID, kind } }); reload() } catch (e) { toast((e as Error).message, 'err') }
+  }
+  const makeBtn = (kind: string, label: string, suffix: string, icon: React.ReactNode) => {
+    const has = files?.some((f) => f.name.endsWith(suffix))
+    return (
+      <Button icon={icon} loading={pending.includes(kind)} onClick={() => make(kind)} className="flex-1"
+        title={has ? 'Writes a new version, replacing the current file' : undefined}>
+        {pending.includes(kind) ? `Creating ${label}…` : `${has ? 'Recreate' : 'Create'} ${label}`}
+      </Button>
+    )
+  }
   const row = (k: string, v: string | number) => v !== '' && <div className="flex gap-3"><dt className="w-24 shrink-0 text-zinc-500">{k}</dt><dd className="min-w-0 break-words text-zinc-200">{v}</dd></div>
   return (
     <div className="space-y-4 text-sm">
@@ -74,6 +94,16 @@ function JobDetails({ j }: { j: Job }) {
         {row('Apply email', j.ApplyEmail)}
         {row('Found', new Date(j.Seen).toLocaleString())}
       </dl>
+      {canMake && (
+        <div className="space-y-1.5">
+          <div className="flex gap-2">
+            {makeBtn('resume', 'resume', '_Resume.pdf', <FileText className="size-4" />)}
+            {makeBtn('cover', 'cover letter', '_CoverLetter.pdf', <Mail className="size-4" />)}
+          </div>
+          <p className="text-xs text-zinc-500">{pending.length ? 'Takes a minute or two; you can close this and come back.' : 'Each one uses Claude once, tailored to this posting.'}</p>
+          {j.MakeErr && <p className="text-xs text-rose-300">Last attempt failed: {j.MakeErr}</p>}
+        </div>
+      )}
       {dir && (
         <div className="space-y-1.5">
           <div className="text-zinc-500">Prepared files</div>
@@ -85,7 +115,7 @@ function JobDetails({ j }: { j: Job }) {
           ))}
         </div>
       )}
-      {!dir && <p className="text-zinc-500">No resume yet: the hunter prepares one when the match reaches your level.</p>}
+      {!canMake && <p className="text-zinc-500">Below your match level, so no resume or cover letter.</p>}
       <a href={j.URL} target="_blank" rel="noreferrer noopener" className="block"><Button variant="primary" icon={<ExternalLink className="size-4" />} className="w-full justify-center">Open the posting to apply</Button></a>
     </div>
   )

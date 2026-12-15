@@ -64,6 +64,7 @@ All three scripts live in `deploy/phone/`. Ports: web + WebDAV `8080`, FTP `2121
 - Daemon `jobhunter` runs in the chroot next to m30cloud (started by `m30-start`), data in `/srv/jobhunter` (`/data/srv/jobhunter` on Android), output in Drive > Jobs. Node 18 + the Claude CLI (`npm i -g @anthropic-ai/claude-code`, 2.1.337) are installed in the chroot and run fine on kernel 4.4.
 - **Waiting on the user:** `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token` on the PC) and the `MAIL_*` values in `/data/srv/jobhunter/.env`. Until the token exists the daemon does nothing and says so in Settings.
 - Admin panel: Settings > Job hunter (frequency, match %, titles, locations, pause, Run now). The daemon re-reads `config.json` every 30 s. Code: `server/internal/jobhunter`.
+- **Resumes and cover letters are made only on request (2026-12-15):** each match's window on the Job Hunter page has "Create resume" and "Create cover letter". A click (`POST /api/jobhunter/make`) drops `/srv/jobhunter/requests/<kind>-<hash>.json`; the daemon handles it on its next 30 s tick and deletes it. Older matches whose posting text was dropped get it again from the Himalayas API or the posting page.
 - Update it with `JobHunter/deploy.sh` (never overwrites the phone's resume/config/.env).
 
 ## Debloat (2026-12-09, reversible, survived a reboot)

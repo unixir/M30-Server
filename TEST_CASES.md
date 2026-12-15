@@ -111,7 +111,8 @@ Status column: filled in by the last run (see "Last run" at the end).
 | JOB-05 | Jobs list | state.json with ready/match/low/rejected jobs | Only ready, match and low ≥ 50 %, ready first |
 | JOB-06 | Job details | Tap a job | Window with company, location, match, reason, posting button |
 | JOB-07 | Resume download | Ready job → tap the PDF | Downloads from `drive/Jobs/<folder>/` (no "folder not found") |
-| JOB-08 | Job without folder | Tap a "match" job | "No resume yet" text, no error |
+| JOB-08 | Create on request | Open a match → "Create resume" / "Create cover letter" | Button shows "Creating…", a `requests/<kind>-<hash>.json` appears; within ~2 min the PDF shows under Prepared files and the button reads "Recreate". A failure shows "Last attempt failed: …" |
+| JOB-11 | Below match level | Open a "low" job | No create buttons, "Below your match level" text |
 | JOB-09 | Posting link | Tap the open-link icon on a row | Opens the posting, does not open the details window |
 | JOB-10 | Mail log | Expand mails | Last 30 days, newest first, links clickable |
 | JOB-11 | Feature off | `M30_JOBHUNTER_DIR` unset | `/api/jobhunter` 404; page shows an error, no crash |

@@ -3,6 +3,8 @@
 package jobhunter
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -36,6 +38,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("POST /api/jobhunter/run", admin(s.run))
 	mux.Handle("GET /api/jobhunter/mails", admin(s.mails))
 	mux.Handle("GET /api/jobhunter/jobs", admin(s.jobs))
+	mux.Handle("POST /api/jobhunter/make", admin(s.make))
 }
 
 func (s *Service) readMap(name string) map[string]any {
@@ -157,18 +160,35 @@ type jobView struct {
 	Folder     string
 	Seen       time.Time
 	Reason     string
+	MakeErr    string   // the daemon's last failed resume or cover letter request
+	Pending    []string // "resume" / "cover" requests the daemon has not picked up or finished yet
 }
 
-// jobs lists what the daemon found worth looking at: ready resumes, matches still waiting for a resume, and
-// near misses (50%+), best first. Rejected and filtered-out postings stay in the daemon's state file only.
-func (s *Service) jobs(w http.ResponseWriter, _ *http.Request) {
+func (s *Service) state() map[string]jobView {
 	var st struct{ Jobs map[string]jobView }
 	if b, err := os.ReadFile(filepath.Join(s.Dir, "state.json")); err == nil {
 		_ = json.Unmarshal(b, &st)
 	}
+	return st.Jobs
+}
+
+// reqFile is where a click asks the daemon for one file; the daemon deletes it when done (its handleRequests).
+func (s *Service) reqFile(kind, id string) string {
+	h := sha256.Sum256([]byte(id))
+	return filepath.Join(s.Dir, "requests", kind+"-"+hex.EncodeToString(h[:8])+".json")
+}
+
+// jobs lists what the daemon found worth looking at: matches (each can get a resume and cover letter on request)
+// and near misses (50%+), best first. Rejected and filtered-out postings stay in the daemon's state file only.
+func (s *Service) jobs(w http.ResponseWriter, _ *http.Request) {
 	out := []jobView{}
-	for _, j := range st.Jobs {
+	for _, j := range s.state() {
 		if j.Status == "ready" || j.Status == "match" || (j.Status == "low" && j.Match >= 50) {
+			for _, k := range kinds {
+				if _, err := os.Stat(s.reqFile(k, j.ID)); err == nil {
+					j.Pending = append(j.Pending, k)
+				}
+			}
 			out = append(out, j)
 		}
 	}
@@ -179,4 +199,39 @@ func (s *Service) jobs(w http.ResponseWriter, _ *http.Request) {
 		return out[i].Priority > out[k].Priority
 	})
 	httpx.JSON(w, 200, out[:min(len(out), 150)])
+}
+
+var kinds = []string{"resume", "cover"}
+
+// make asks the daemon for a tailored resume or a cover letter for one match; it picks the request up within 30 s.
+func (s *Service) make(w http.ResponseWriter, r *http.Request) {
+	var in struct{ ID, Kind string }
+	if !httpx.Read(w, r, &in) {
+		return
+	}
+	if !slices.Contains(kinds, in.Kind) {
+		httpx.Error(w, 400, "kind must be resume or cover")
+		return
+	}
+	j, ok := s.state()[in.ID]
+	if !ok || (j.Status != "match" && j.Status != "ready") {
+		httpx.Error(w, 400, "only jobs at or above your match level")
+		return
+	}
+	b, _ := json.Marshal(map[string]string{"id": in.ID, "kind": in.Kind})
+	p := s.reqFile(in.Kind, in.ID)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	// tmp + rename so the daemon (which globs *.json) never reads half a file.
+	if err := os.WriteFile(p+".tmp", b, 0o644); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	if err := os.Rename(p+".tmp", p); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
 }

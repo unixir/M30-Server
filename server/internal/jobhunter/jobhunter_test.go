@@ -150,3 +150,33 @@ func TestSkipBoards(t *testing.T) {
 		t.Fatalf("all boards off: %d", rr.Code)
 	}
 }
+
+func TestMakeRequestShowsPending(t *testing.T) {
+	_, h, dir := setup(t)
+	_ = os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"Jobs":{
+	 "m:1":{"ID":"m:1","Status":"match","Match":80,"Priority":80},
+	 "l:1":{"ID":"l:1","Status":"low","Match":60,"Priority":60}}}`), 0o644)
+	if rr := do(h, false, "POST", "/api/jobhunter/make", `{"id":"m:1","kind":"resume"}`); rr.Code != 403 {
+		t.Fatalf("non-admin: %d", rr.Code)
+	}
+	for _, bad := range []string{`{"id":"m:1","kind":"essay"}`, `{"id":"l:1","kind":"cover"}`, `{"id":"nope","kind":"cover"}`} {
+		if rr := do(h, true, "POST", "/api/jobhunter/make", bad); rr.Code != 400 {
+			t.Fatalf("%s: %d", bad, rr.Code)
+		}
+	}
+	if rr := do(h, true, "POST", "/api/jobhunter/make", `{"id":"m:1","kind":"cover"}`); rr.Code != 202 {
+		t.Fatalf("make: %d %s", rr.Code, rr.Body)
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "requests", "cover-*.json"))
+	if len(files) != 1 {
+		t.Fatalf("request files: %v", files)
+	}
+	if b, _ := os.ReadFile(files[0]); string(b) != `{"id":"m:1","kind":"cover"}` {
+		t.Fatalf("request body: %s", b)
+	}
+	var got []jobView
+	_ = json.Unmarshal(do(h, true, "GET", "/api/jobhunter/jobs", "").Body.Bytes(), &got)
+	if len(got) != 2 || got[0].ID != "m:1" || fmt.Sprint(got[0].Pending) != "[cover]" {
+		t.Fatalf("jobs = %+v", got)
+	}
+}
