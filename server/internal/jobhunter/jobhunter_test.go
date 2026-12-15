@@ -180,3 +180,37 @@ func TestMakeRequestShowsPending(t *testing.T) {
 		t.Fatalf("jobs = %+v", got)
 	}
 }
+
+func TestBoardKeysKeepOtherLines(t *testing.T) {
+	_, h, dir := setup(t)
+	env := filepath.Join(dir, ".env")
+	_ = os.WriteFile(env, []byte("# comment\nCLAUDE_CODE_OAUTH_TOKEN=secret-token\nJOOBLE_KEY=old\n"), 0o600)
+	if rr := do(h, false, "PUT", "/api/jobhunter/keys", `{"JOOBLE_KEY":"x"}`); rr.Code != 403 {
+		t.Fatalf("non-admin: %d", rr.Code)
+	}
+	for _, bad := range []string{`{"CLAUDE_CODE_OAUTH_TOKEN":"x"}`, `{"JOOBLE_KEY":"a b"}`, `{"JOOBLE_KEY":"a\nMAIL_TO=x"}`} {
+		if rr := do(h, true, "PUT", "/api/jobhunter/keys", bad); rr.Code != 400 {
+			t.Fatalf("%s: %d", bad, rr.Code)
+		}
+	}
+	if rr := do(h, true, "PUT", "/api/jobhunter/keys", `{"JOOBLE_KEY":"new-key-1","ADZUNA_APP_ID":"abc123"}`); rr.Code != 200 {
+		t.Fatalf("put: %d %s", rr.Code, rr.Body)
+	}
+	b, _ := os.ReadFile(env)
+	if string(b) != "# comment\nCLAUDE_CODE_OAUTH_TOKEN=secret-token\nJOOBLE_KEY=new-key-1\nADZUNA_APP_ID=abc123\n" {
+		t.Fatalf(".env = %q", b)
+	}
+	rr := do(h, true, "GET", "/api/jobhunter", "")
+	if strings.Contains(rr.Body.String(), "new-key-1") || strings.Contains(rr.Body.String(), "secret-token") {
+		t.Fatal("a key value leaked into GET")
+	}
+	var got struct{ Keys map[string]bool }
+	_ = json.Unmarshal(rr.Body.Bytes(), &got)
+	if !got.Keys["JOOBLE_KEY"] || !got.Keys["ADZUNA_APP_ID"] || got.Keys["ADZUNA_APP_KEY"] {
+		t.Fatalf("keys = %v", got.Keys)
+	}
+	_ = do(h, true, "PUT", "/api/jobhunter/keys", `{"JOOBLE_KEY":""}`) // clearing
+	if b, _ := os.ReadFile(env); !strings.Contains(string(b), "\nJOOBLE_KEY=\n") {
+		t.Fatalf("clear: %q", b)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -39,6 +40,76 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("GET /api/jobhunter/mails", admin(s.mails))
 	mux.Handle("GET /api/jobhunter/jobs", admin(s.jobs))
 	mux.Handle("POST /api/jobhunter/make", admin(s.make))
+	mux.Handle("PUT /api/jobhunter/keys", admin(s.putKeys))
+}
+
+// boardKeys are the job-board API keys the panel may set in the daemon's .env (it re-reads .env every 30 s).
+// The Claude token and mail settings in the same file are never read back or changed here.
+var boardKeys = []string{"ADZUNA_APP_ID", "ADZUNA_APP_KEY", "JOOBLE_KEY"}
+
+var keyRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,200}$`) // one line, nothing a shell or .env parser could misread
+
+// envKeys says which board keys are set; values never leave the server.
+func (s *Service) envKeys() map[string]bool {
+	set := map[string]bool{}
+	b, _ := os.ReadFile(filepath.Join(s.Dir, ".env"))
+	for _, l := range strings.Split(string(b), "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(l), "="); ok && slices.Contains(boardKeys, strings.TrimSpace(k)) {
+			set[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`) != ""
+		}
+	}
+	return set
+}
+
+// putKeys sets the board keys sent (an empty value clears that key) and keeps every other line of .env.
+func (s *Service) putKeys(w http.ResponseWriter, r *http.Request) {
+	var in map[string]string
+	if !httpx.Read(w, r, &in) {
+		return
+	}
+	for k, v := range in {
+		if !slices.Contains(boardKeys, k) {
+			httpx.Error(w, 400, "unknown key "+k)
+			return
+		}
+		if in[k] = strings.TrimSpace(v); in[k] != "" && !keyRe.MatchString(in[k]) {
+			httpx.Error(w, 400, k+" should be letters, digits, - or _ only")
+			return
+		}
+	}
+	path := filepath.Join(s.Dir, ".env")
+	b, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	if len(b) == 0 {
+		lines = nil
+	}
+	done := map[string]bool{}
+	for i, l := range lines {
+		k, _, ok := strings.Cut(strings.TrimSpace(l), "=")
+		if v, want := in[strings.TrimSpace(k)]; ok && want && !strings.HasPrefix(strings.TrimSpace(l), "#") {
+			lines[i] = strings.TrimSpace(k) + "=" + v
+			done[strings.TrimSpace(k)] = true
+		}
+	}
+	for _, k := range boardKeys { // fixed order, so the file stays tidy
+		if v, want := in[k]; want && !done[k] {
+			lines = append(lines, k+"="+v)
+		}
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	httpx.JSON(w, 200, s.envKeys())
 }
 
 func (s *Service) readMap(name string) map[string]any {
@@ -50,7 +121,7 @@ func (s *Service) readMap(name string) map[string]any {
 }
 
 func (s *Service) get(w http.ResponseWriter, _ *http.Request) {
-	httpx.JSON(w, 200, map[string]any{"config": s.readMap("config.json"), "status": s.readMap("status.json"), "usage": s.readMap("usage.json")})
+	httpx.JSON(w, 200, map[string]any{"config": s.readMap("config.json"), "status": s.readMap("status.json"), "usage": s.readMap("usage.json"), "keys": s.envKeys()})
 }
 
 type settings struct {

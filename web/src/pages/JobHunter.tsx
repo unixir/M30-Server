@@ -23,9 +23,13 @@ export default function JobHunter() {
 
 // Matches first, with the apply link; "ready" ones have a resume folder in Drive > Jobs.
 function JobsList() {
-  const [busy, setBusy] = useState(false)
-  const { data, reload } = useApi<Job[]>('/api/jobhunter/jobs', busy ? 5000 : undefined) // poll only while a file is being made
-  useEffect(() => setBusy(!!data?.some((j) => j.Pending?.length)), [data])
+  const { data, reload } = useApi<Job[]>('/api/jobhunter/jobs')
+  const busy = !!data?.some((j) => j.Pending?.length)
+  useEffect(() => { // poll only while a file is being made
+    if (!busy) return
+    const t = setInterval(reload, 5000)
+    return () => clearInterval(t)
+  }, [busy, reload])
   const [openId, setOpenId] = useState<string>()
   const open = data?.find((j) => j.ID === openId)
   const setOpen = (j?: Job) => setOpenId(j?.ID)
@@ -123,6 +127,7 @@ function JobDetails({ j, reload }: { j: Job; reload: () => void }) {
 
 type JH = {
   config: { intervalHours?: number; minMatch?: number; paused?: boolean; excludeContract?: boolean; titles?: string[]; locations?: string[]; skipSources?: string[] }
+  keys?: Record<string, boolean> // which board API keys are set; values never come back
   usage?: Record<string, { calls: number; input: number; output: number; sonnetCalls: number }>
   status: { running?: boolean; lastRun?: string; nextRun?: string; lastSummary?: string; lastError?: string }
 }
@@ -166,7 +171,7 @@ function SettingsCard() {
           <label className="text-sm text-zinc-400">Search every (hours)
             <Input type="number" min={1} max={48} value={f.intervalHours} onChange={(e) => setF({ ...f, intervalHours: Number(e.target.value) })} required />
           </label>
-          <label className="text-sm text-zinc-400">Prepare resume at match % or higher
+          <label className="text-sm text-zinc-400">Offer resume and cover letter at match % or higher
             <Input type="number" min={1} max={100} value={f.minMatch} onChange={(e) => setF({ ...f, minMatch: Number(e.target.value) })} required />
           </label>
         </div>
@@ -195,7 +200,43 @@ function SettingsCard() {
         <MailLog />
         <p className="text-xs text-zinc-500">Changes apply within 30 seconds. A longer interval uses less battery, CPU and Claude usage. Resumes and cover letters appear in Drive → Jobs.</p>
       </form>
+      <KeysForm keys={data.keys ?? {}} reload={reload} />
     </Card>
+  )
+}
+
+const KEYS: [string, string, string][] = [
+  ['ADZUNA_APP_ID', 'Adzuna app ID', 'https://developer.adzuna.com/'],
+  ['ADZUNA_APP_KEY', 'Adzuna app key', 'https://developer.adzuna.com/'],
+  ['JOOBLE_KEY', 'Jooble key', 'https://jooble.org/api/about'],
+]
+
+// Board API keys go into the hunter's .env on the phone. Saved keys are never shown again, only "saved".
+function KeysForm({ keys, reload }: { keys: Record<string, boolean>; reload: () => void }) {
+  const [v, setV] = useState<Record<string, string>>({})
+  const send = async (body: Record<string, string>, msg: string) => {
+    try { await api('/api/jobhunter/keys', { method: 'PUT', body }); toast(msg); setV({}); reload() } catch (err) { toast((err as Error).message, 'err') }
+  }
+  const typed = Object.fromEntries(Object.entries(v).filter(([, x]) => x.trim()))
+  return (
+    <details className="mt-3 rounded-2xl bg-white/[0.04] p-3 text-sm">
+      <summary className="cursor-pointer text-zinc-300">Job board API keys (Adzuna, Jooble)</summary>
+      <form onSubmit={(e) => { e.preventDefault(); send(typed, 'Keys saved: used from the next search') }} className="mt-3 space-y-2">
+        {KEYS.map(([k, label, site]) => (
+          <div key={k}>
+            <div className="mb-1 flex items-center gap-2 text-xs text-zinc-400">
+              {label} · <a href={site} target="_blank" rel="noreferrer noopener" className="text-violet-300 underline">get one</a>
+              {keys[k] ? <><span className="text-emerald-300">saved</span><button type="button" onClick={() => confirm(`Remove the ${label}?`) && send({ [k]: '' }, `${label} removed`)} className="ml-auto cursor-pointer text-zinc-500 hover:text-rose-300">remove</button></> : <span className="text-zinc-500">not set</span>}
+            </div>
+            <Input type="password" aria-label={label} autoComplete="off" placeholder={keys[k] ? 'Type to replace the saved key' : 'Paste the key'} value={v[k] ?? ''} onChange={(e) => setV({ ...v, [k]: e.target.value })} />
+          </div>
+        ))}
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-xs text-zinc-500">Stored only on the phone. Also tick the board above.</p>
+          <Button type="submit" variant="primary" disabled={!Object.keys(typed).length}>Save keys</Button>
+        </div>
+      </form>
+    </details>
   )
 }
 
