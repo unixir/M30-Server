@@ -5,7 +5,7 @@ import { useUser } from '../App'
 import { Button, Card, Empty, Input, Modal, PageHeader, toast } from '../components/ui'
 import { api, bytes, fileUrl, useApi, useUS1, type Entry } from '../lib/api'
 
-type Job = { ID: string; Source: string; Title: string; Company: string; Location: string; URL: string; Status: string; Match: number; ApplyEmail: string; RemoteIntl: boolean; Folder: string; Seen: string; Reason: string; MakeErr: string; Pending: string[] | null }
+type Job = { ID: string; Source: string; Title: string; Company: string; Location: string; URL: string; Status: string; Match: number; ApplyEmail: string; RemoteIntl: boolean; Folder: string; Seen: string; Reason: string; MakeErr: string; Pending: string[] | null; Stage?: string; StageAt?: string }
 
 export default function JobHunter() {
   const { user } = useUser()
@@ -34,6 +34,11 @@ function JobsList() {
   const open = data?.find((j) => j.ID === openId)
   const setOpen = (j?: Job) => setOpenId(j?.ID)
   const [adding, setAdding] = useState(false)
+  const [show, setShow] = useState(() => localStorage.getItem('jh.show') ?? 'all')
+  const [sortBy, setSortBy] = useState(() => localStorage.getItem('jh.sort') ?? 'best')
+  useEffect(() => { localStorage.setItem('jh.show', show); localStorage.setItem('jh.sort', sortBy) }, [show, sortBy])
+  const list = (data ?? []).filter((j) => show === 'all' || (show === 'active' ? !['rejected', 'skipped'].includes(j.Stage ?? '') : (j.Stage ?? '') === show))
+  if (sortBy !== 'best') list.sort(SORTS.find((s) => s.id === sortBy)!.cmp) // 'best' keeps the server's order
   return (
     <Card className="p-6">
       <h2 className="mb-4 flex items-center gap-2 font-semibold"><span className="rounded-xl bg-violet-500/15 p-1.5 text-violet-300"><Mailbox className="size-4" /></span>Jobs found{data ? ` (${data.length})` : ''}
@@ -41,16 +46,32 @@ function JobsList() {
       </h2>
       {!data?.length ? (
         <Empty icon={<Briefcase className="size-8" />} title="Nothing yet">Matches appear here after the first search. Use “Run now” on the left, or add a job you found yourself.</Empty>
-      ) : (
+      ) : (<>
+        <div className="mb-3 flex flex-wrap gap-2 text-sm">
+          <label className="flex items-center gap-2 text-zinc-400">Status
+            <select value={show} onChange={(e) => setShow(e.target.value)} className={SELECT}>
+              <option value="all">All ({data.length})</option>
+              <option value="active">Still open (hide rejected, not interested)</option>
+              {STAGES.map((s) => <option key={s.id} value={s.id}>{s.label} ({data.filter((j) => (j.Stage ?? '') === s.id).length})</option>)}
+            </select>
+          </label>
+          <label className="flex items-center gap-2 text-zinc-400">Sort by
+            <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} className={SELECT}>
+              {SORTS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+            </select>
+          </label>
+        </div>
+        {!list.length && <p className="py-6 text-center text-sm text-zinc-500">No jobs with this status.</p>}
         <ul className="max-h-[36rem] space-y-2 overflow-auto">
-          {data.map((j) => (
-            <li key={j.ID} onClick={() => setOpen(j)} className="cursor-pointer rounded-2xl bg-white/[0.04] p-3 text-sm hover:bg-white/[0.08]">
+          {list.map((j) => (
+            <li key={j.ID} onClick={() => setOpen(j)} className={'cursor-pointer rounded-2xl border-l-4 p-3 text-sm ' + stageOf(j).card}>
               <div className="flex items-start gap-3">
                 <div className={'grid size-11 shrink-0 place-items-center rounded-xl text-sm font-bold ' + (j.Status === 'ready' ? 'bg-emerald-500/20 text-emerald-300' : j.Status === 'match' ? 'bg-amber-500/20 text-amber-300' : 'bg-white/10 text-zinc-300')}>{unscored(j) ? '–' : `${j.Match}%`}</div>
                 <div className="min-w-0 flex-1">
                   <div className="font-medium leading-snug">{j.Title}</div>
                   <div className="text-xs text-zinc-400">{[j.Company, j.Location].filter(Boolean).join(' · ')}</div>
                   <div className="mt-1 flex flex-wrap gap-1.5 text-[11px]">
+                    {j.Stage && <span className={'rounded-full px-2 py-0.5 font-medium ' + stageOf(j).chip}>{stageOf(j).label}{j.StageAt ? ` · ${new Date(j.StageAt).toLocaleDateString()}` : ''}</span>}
                     {j.ApplyEmail && <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-violet-200">email: {j.ApplyEmail}</span>}
                     {j.RemoteIntl && <span className="rounded-full bg-cyan-500/20 px-2 py-0.5 text-cyan-200">remote, open to India</span>}
                     {j.Status === 'ready' && <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-emerald-200">resume ready: Drive → Jobs → {j.Folder}</span>}
@@ -67,7 +88,7 @@ function JobsList() {
             </li>
           ))}
         </ul>
-      )}
+      </>)}
       <Modal open={!!open} onClose={() => setOpen(undefined)} title={open?.Title}>{open && <JobDetails j={open} reload={reload} />}</Modal>
       <Modal open={adding} onClose={() => setAdding(false)} title="Add a job you found">{adding && <AddJob done={() => { setAdding(false); reload() }} />}</Modal>
     </Card>
@@ -104,6 +125,7 @@ function JobDetails({ j, reload }: { j: Job; reload: () => void }) {
         {row('Apply email', j.ApplyEmail)}
         {!j.Seen.startsWith('0001') && row(j.Source === 'Added by you' ? 'Added' : 'Found', new Date(j.Seen).toLocaleString())}
       </dl>
+      <StagePicker j={j} reload={reload} />
       {(j.Status === 'needtext' || j.Source === 'Added by you') && <PasteText j={j} reload={reload} />}
       {canMake && (
         <div className="space-y-1.5">
@@ -340,3 +362,48 @@ function PasteText({ j, reload }: { j: Job; reload: () => void }) {
 }
 // Not scored yet: still being read, waiting for a pasted description, or the AI couldn't be reached.
 const unscored = (j: Job) => j.Status === 'adding' || j.Status === 'needtext' || j.Reason?.startsWith('Not scored')
+
+// How the owner's application is going, set by hand; the card takes the stage's color.
+const STAGES = [
+  { id: '', label: 'Not applied', card: 'border-transparent bg-white/[0.04] hover:bg-white/[0.08]', chip: 'bg-white/10 text-zinc-300' },
+  { id: 'applied', label: 'Applied', card: 'border-sky-400 bg-sky-500/10 hover:bg-sky-500/15', chip: 'bg-sky-500/25 text-sky-200' },
+  { id: 'heard', label: 'Heard back', card: 'border-amber-400 bg-amber-500/10 hover:bg-amber-500/15', chip: 'bg-amber-500/25 text-amber-200' },
+  { id: 'interview', label: 'Interviewing', card: 'border-violet-400 bg-violet-500/10 hover:bg-violet-500/15', chip: 'bg-violet-500/25 text-violet-200' },
+  { id: 'offer', label: 'Offer', card: 'border-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/15', chip: 'bg-emerald-500/25 text-emerald-200' },
+  { id: 'rejected', label: 'Rejected', card: 'border-rose-400 bg-rose-500/10 opacity-75 hover:bg-rose-500/15', chip: 'bg-rose-500/25 text-rose-200' },
+  { id: 'skipped', label: 'Not interested', card: 'border-zinc-600 bg-white/[0.02] opacity-50 hover:bg-white/[0.06]', chip: 'bg-white/10 text-zinc-400' },
+]
+const stageOf = (j: Job) => STAGES.find((s) => s.id === (j.Stage ?? '')) ?? STAGES[0]
+
+function StagePicker({ j, reload }: { j: Job; reload: () => void }) {
+  const [busy, setBusy] = useState(false)
+  if (j.Status === 'adding') return null // not in the hunter's list yet
+  const set = async (stage: string) => {
+    setBusy(true)
+    try { await api('/api/jobhunter/stage', { method: 'PUT', body: { ID: j.ID, Stage: stage } }); reload() } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false) }
+  }
+  return (
+    <div className="space-y-1.5">
+      <div className="text-zinc-500">Your application</div>
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Application status">
+        {STAGES.map((s) => (
+          <button key={s.id} type="button" disabled={busy} aria-pressed={stageOf(j).id === s.id} onClick={() => set(s.id)}
+            className={'rounded-full px-3 py-1 text-xs transition disabled:opacity-50 ' + (stageOf(j).id === s.id ? s.chip + ' ring-1 ring-current' : 'bg-white/[0.04] text-zinc-400 hover:bg-white/10')}>
+            {s.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+const SELECT = 'h-9 rounded-xl border border-white/10 bg-zinc-900 px-2 text-sm text-zinc-100'
+const time = (s?: string) => (s ? Date.parse(s) || 0 : 0)
+const SORTS: { id: string; label: string; cmp: (a: Job, b: Job) => number }[] = [
+  { id: 'best', label: 'Best first', cmp: () => 0 },
+  { id: 'match', label: 'Match %', cmp: (a, b) => b.Match - a.Match },
+  { id: 'newest', label: 'Newest found', cmp: (a, b) => time(b.Seen) - time(a.Seen) },
+  { id: 'updated', label: 'Status last changed', cmp: (a, b) => time(b.StageAt) - time(a.StageAt) },
+  { id: 'stage', label: 'Status', cmp: (a, b) => STAGES.findIndex((s) => s.id === (a.Stage ?? '')) - STAGES.findIndex((s) => s.id === (b.Stage ?? '')) },
+  { id: 'company', label: 'Company A–Z', cmp: (a, b) => a.Company.localeCompare(b.Company) },
+]

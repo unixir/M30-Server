@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"m30cloud/internal/auth"
@@ -46,6 +47,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("GET /api/jobhunter/jobs", admin(s.jobs))
 	mux.Handle("POST /api/jobhunter/make", admin(s.make))
 	mux.Handle("POST /api/jobhunter/add", admin(s.add))
+	mux.Handle("PUT /api/jobhunter/stage", admin(s.setStage))
 	mux.Handle("PUT /api/jobhunter/keys", admin(s.putKeys))
 }
 
@@ -250,6 +252,8 @@ type jobView struct {
 	Reason     string
 	MakeErr    string   // the daemon's last failed resume or cover letter request
 	Pending    []string // "resume" / "cover" requests the daemon has not picked up or finished yet
+	Stage      string   // where the owner's application is (stageNames); kept in stages.json, which the daemon never touches
+	StageAt    time.Time
 }
 
 func (s *Service) state() map[string]jobView {
@@ -282,6 +286,12 @@ func (s *Service) jobs(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	out = append(s.adding(st), out...)
+	stages := s.stages()
+	for i := range out {
+		if g, ok := stages[out[i].ID]; ok {
+			out[i].Stage, out[i].StageAt = g.Stage, g.At
+		}
+	}
 	sort.SliceStable(out, func(i, k int) bool {
 		if a, b := out[i].Status == "adding" || out[i].Status == "needtext", out[k].Status == "adding" || out[k].Status == "needtext"; a != b {
 			return a // yours to act on first
@@ -295,6 +305,59 @@ func (s *Service) jobs(w http.ResponseWriter, _ *http.Request) {
 }
 
 var kinds = []string{"resume", "cover"}
+
+// stageNames an application can be at; no entry means "not applied".
+var stageNames = []string{"applied", "heard", "interview", "offer", "rejected", "skipped"}
+
+type stage struct {
+	Stage string
+	At    time.Time
+}
+
+var stageMu sync.Mutex
+
+func (s *Service) stages() map[string]stage {
+	m := map[string]stage{}
+	if b, err := os.ReadFile(filepath.Join(s.Dir, "stages.json")); err == nil {
+		_ = json.Unmarshal(b, &m)
+	}
+	return m
+}
+
+// setStage records how the owner's application for one job is going; Stage "" takes it back to not applied.
+func (s *Service) setStage(w http.ResponseWriter, r *http.Request) {
+	var in struct{ ID, Stage string }
+	if !httpx.Read(w, r, &in) {
+		return
+	}
+	if in.Stage != "" && !slices.Contains(stageNames, in.Stage) {
+		httpx.Error(w, 400, "unknown stage")
+		return
+	}
+	if _, ok := s.state()[in.ID]; !ok {
+		httpx.Error(w, 404, "no such job")
+		return
+	}
+	stageMu.Lock()
+	defer stageMu.Unlock()
+	m := s.stages()
+	if in.Stage == "" {
+		delete(m, in.ID)
+	} else {
+		m[in.ID] = stage{in.Stage, time.Now().UTC()}
+	}
+	b, _ := json.Marshal(m)
+	p := filepath.Join(s.Dir, "stages.json")
+	if err := os.WriteFile(p+".tmp", b, 0o644); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	if err := os.Rename(p+".tmp", p); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
 
 // make asks the daemon for a tailored resume or a cover letter for one match; it picks the request up within 30 s.
 func (s *Service) make(w http.ResponseWriter, r *http.Request) {

@@ -271,3 +271,32 @@ func TestAddJobByLink(t *testing.T) {
 		t.Fatalf("jobs = %+v", got)
 	}
 }
+
+func TestStage(t *testing.T) {
+	_, h, dir := setup(t)
+	_ = os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"Jobs":{"m:1":{"ID":"m:1","Status":"match","Match":90}}}`), 0o644)
+	if rr := do(h, false, "PUT", "/api/jobhunter/stage", `{"ID":"m:1","Stage":"applied"}`); rr.Code != 403 {
+		t.Fatalf("non-admin: %d", rr.Code)
+	}
+	if rr := do(h, true, "PUT", "/api/jobhunter/stage", `{"ID":"m:1","Stage":"hired!"}`); rr.Code != 400 {
+		t.Fatalf("bad stage: %d", rr.Code)
+	}
+	if rr := do(h, true, "PUT", "/api/jobhunter/stage", `{"ID":"nope","Stage":"applied"}`); rr.Code != 404 {
+		t.Fatalf("unknown job: %d", rr.Code)
+	}
+	list := func() jobView {
+		var got []jobView
+		_ = json.Unmarshal(do(h, true, "GET", "/api/jobhunter/jobs", "").Body.Bytes(), &got)
+		return got[0]
+	}
+	if rr := do(h, true, "PUT", "/api/jobhunter/stage", `{"ID":"m:1","Stage":"interview"}`); rr.Code != 204 {
+		t.Fatalf("set: %d %s", rr.Code, rr.Body)
+	}
+	if j := list(); j.Stage != "interview" || j.StageAt.IsZero() {
+		t.Fatalf("after set: %+v", j)
+	}
+	do(h, true, "PUT", "/api/jobhunter/stage", `{"ID":"m:1","Stage":""}`)
+	if j := list(); j.Stage != "" {
+		t.Fatalf("after clear: %+v", j)
+	}
+}
