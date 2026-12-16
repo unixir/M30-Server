@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -61,5 +63,21 @@ func TestChats(t *testing.T) {
 	}
 	if c, _ := do("GET", "/api/localai/chats/abc-1", ""); c != 404 {
 		t.Fatalf("after delete: %d", c)
+	}
+}
+
+func TestChatAnswersLoggedOnce(t *testing.T) {
+	dir := t.TempDir()
+	c := &Chats{Dir: dir, Work: filepath.Join(dir, "work-chat.json")}
+	c.logAnswer(json.RawMessage(`[{"role":"user","content":"hi"},{"role":"assistant","content":"","by":"pc"}]`))   // still streaming
+	c.logAnswer(json.RawMessage(`[{"role":"user","content":"hi"},{"role":"assistant","content":"mini","by":"mini"}]`)) // Mini: not US-1
+	full := json.RawMessage(`[{"role":"user","content":"What is DI?"},{"role":"assistant","content":"Dependency injection is...","by":"pc"}]`)
+	c.logAnswer(full)
+	c.logAnswer(full) // saved again
+	var got []Sample
+	b, _ := os.ReadFile(c.Work)
+	_ = json.Unmarshal(b, &got)
+	if len(got) != 1 || got[0].Prompt != "Owner: What is DI?" || got[0].Answer != "Dependency injection is..." {
+		t.Fatalf("logged %s", b)
 	}
 }

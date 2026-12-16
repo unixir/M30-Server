@@ -38,16 +38,19 @@ function Stat({ icon, label, value, sub, warn, delay = 0 }: { icon: ReactNode; l
 }
 
 type Improve = {
-  running: boolean; step: string; samples: Record<string, number>
-  history: { at: string; before: number; after: number; kept: boolean; notes?: string; error?: string; tokens: number }[]
+  running: boolean; step: string; samples: Record<string, number>; new?: Record<string, number>
+  history: { at: string; before: number; after: number; kept: boolean; notes?: string; error?: string; tokens: number; reviewed?: number; review?: { app: string; task: string; score: number; problem: string }[] }[]
 }
 
-// UniSense-1's status, with the Improve button: Claude grades US-1 on tasks it did for Stocks and Job Hunter
-// and rewrites US-1's instructions. Only while the PC is on, so it's pressed by hand after turning the PC on.
+// UniSense-1's status, with the Improve button: Claude reviews everything US-1 did for the apps and the chat since
+// the last press, grades it and rewrites US-1's instructions. Only while the PC is on, so it's pressed by hand after turning the PC on.
 function US1Card({ us1 }: { us1: US1 }) {
   const { data: imp, reload } = useApi<Improve>('/api/localai/improve', 5000)
   const last = imp?.history.at(-1)
   const examples = Object.values(imp?.samples ?? {}).reduce((a, b) => a + b, 0)
+  const fresh = Object.entries(imp?.new ?? {}).filter(([, n]) => n > 0)
+  const waiting = fresh.reduce((a, [, n]) => a + n, 0)
+  const appName: Record<string, string> = { stocks: 'Stocks', jobs: 'Job Hunter', career: 'Career', chat: 'chat' }
   const improve = async () => {
     try { await api('/api/localai/improve', { method: 'POST', body: {} }); toast('Improving UniSense-1: this takes a while, you can leave this page'); reload() } catch (e) { toast((e as Error).message, 'err') }
   }
@@ -59,15 +62,21 @@ function US1Card({ us1 }: { us1: US1 }) {
         <div className="min-w-0"><div className="font-semibold">UniSense-1</div><div className="text-sm text-zinc-400">{{ ok: 'Your own AI is ready: chat with it, or pick it in Stocks and Job Hunter', loading: 'Your PC is loading the model, it takes a minute or two', off: 'Your PC is off or US-1 isn’t started: the apps use Claude meanwhile', checking: 'Checking your PC…', none: '' }[us1]}</div></div>
       </Link>
       <US1Badge h={us1} />
-      <Button onClick={improve} loading={imp?.running} disabled={us1 !== 'ok' || !imp || imp.running || examples === 0} icon={<Sparkles className="size-4" />}>
+      <Button onClick={improve} loading={imp?.running} disabled={us1 !== 'ok' || !imp || imp.running || (examples === 0 && waiting === 0)} icon={<Sparkles className="size-4" />}>
         {imp?.running ? 'Improving…' : 'Improve US-1'}
       </Button>
       {imp && (
         <div className="w-full space-y-0.5 text-xs text-zinc-500">
           {imp.running ? <div className="text-violet-300">{imp.step}</div>
             : last && <div>Last run {new Date(last.at).toLocaleString()}: score {score(last.before)} → {score(last.after)} of 10{last.kept ? ', new instructions kept' : ', no better instructions found'}{last.error && <span className="text-rose-300"> · {last.error}</span>}{last.notes && <span className="block text-zinc-400">{last.notes}</span>}</div>}
-          {!imp.running && <div>{examples === 0 ? 'Nothing to learn from yet: Stocks and Job Hunter keep their recent Claude tasks as examples.'
-            : <>Improve has Claude grade US-1 on {examples} recent task{examples === 1 ? '' : 's'} from Stocks and Job Hunter and rewrite its instructions (about 50–100K Claude tokens, US-1 is busy meanwhile).</>}</div>}
+          {!imp.running && !!last?.review?.length && (
+            <details className="text-zinc-400">
+              <summary className="cursor-pointer">What Claude found in {last.reviewed} of US-1's tasks</summary>
+              <ul className="mt-1 space-y-1">{last.review.map((f, i) => <li key={i}><span className={f.score >= 7 ? 'text-emerald-300' : f.score >= 4 ? 'text-amber-300' : 'text-rose-300'}>{f.score}/10</span> · {appName[f.app] ?? f.app} · <span className="text-zinc-500">{f.task}</span>{f.problem && <span className="block pl-4">{f.problem}</span>}</li>)}</ul>
+            </details>
+          )}
+          {!imp.running && <div>{waiting === 0 && examples === 0 ? 'Nothing new yet: US-1\'s answers in the chat, Stocks, Job Hunter and Career are kept for the next Improve.'
+            : <>{waiting > 0 ? <>Waiting for review: {fresh.map(([a, n]) => `${n} from ${appName[a] ?? a}`).join(', ')}{waiting > 24 && ' (24 per press, oldest first)'}. </> : 'Nothing new from US-1 since the last review. '}Improve has Claude review {waiting > 0 ? 'them' : 'US-1'}, test it on {examples} recent Claude task{examples === 1 ? '' : 's'} too and rewrite its instructions (about 50–150K Claude tokens; US-1 is busy meanwhile).</>}</div>}
         </div>
       )}
     </Card>

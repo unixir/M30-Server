@@ -35,6 +35,7 @@ type Service struct {
 	Dir        string // state.json lives here
 	ResumeFile string // the job hunter's resume.json: what the owner already knows ("" = none)
 	US1        string // UniSense-1 on the owner's PC, used when picked and up
+	US1Dir     string // US-1's learned instructions, and its work log that Improve has Claude review
 	Claude     func(ctx context.Context, system, prompt string) (string, int, int, error)
 
 	mu      sync.Mutex // guards state.json and the fields below
@@ -388,7 +389,13 @@ func (s *Service) answer(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) askAI(ctx context.Context, ai, system, prompt string) (string, error) {
 	if ai == localai.Model && localai.Up(ctx, s.US1) {
+		if s.US1Dir != "" {
+			system = localai.WithGuide(system, localai.LoadGuide(s.US1Dir)["career"])
+		}
 		a, _, _, err := localai.Ask(ctx, s.US1, system, prompt, nil, 0)
+		if err == nil && s.US1Dir != "" {
+			localai.AddWork(filepath.Join(s.US1Dir, "work-career.json"), localai.Sample{System: system, Prompt: prompt, Answer: a})
+		}
 		return a, err
 	}
 	if s.Claude == nil {

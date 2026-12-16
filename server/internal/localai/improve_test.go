@@ -75,3 +75,48 @@ func TestImproveStopsWhenPCGoesOff(t *testing.T) {
 		t.Fatal("guide written")
 	}
 }
+
+func TestImproveReviewsUS1WorkSinceLastTime(t *testing.T) {
+	dir := t.TempDir()
+	var asked []string
+	pc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		asked = append(asked, string(b))
+		w.Write([]byte(`{"choices":[{"message":{"content":"again"}}]}`))
+	}))
+	defer pc.Close()
+	chat, career := filepath.Join(dir, "work-chat.json"), filepath.Join(dir, "work-career.json")
+	for i := range 3 {
+		AddWork(chat, Sample{System: "chat", Prompt: fmt.Sprint("chat task ", i, "\nmore"), Answer: fmt.Sprint("chat answer ", i)})
+	}
+	AddWork(career, Sample{System: "coach", Prompt: "career task", Answer: "career answer"})
+	var prompts []string
+	m := &Improver{Dir: dir, Work: map[string]string{"chat": chat, "career": career},
+		Claude: func(_ context.Context, _, prompt string) (string, int, int, error) {
+			prompts = append(prompts, prompt)
+			return `{"score": 6, "reviews": [{"item": 1, "score": 3, "problem": "too long"}, {"item": 9, "score": 1}], "guide": {"chat": "be brief", "career": "c"}}`, 10, 1, nil
+		}}
+	m.status(httptest.NewRecorder(), nil)
+	if n := m.newWork(); len(n["chat"]) != 3 || len(n["career"]) != 1 {
+		t.Fatalf("new work %v", n)
+	}
+	m.run(pc.URL)
+	// One re-test per app (its newest task), every round; all 4 tasks reviewed in round 1 only.
+	if len(asked) != 2*rounds || !strings.Contains(asked[0], "career task") && !strings.Contains(asked[1], "career task") {
+		t.Fatalf("US-1 asked %d times", len(asked))
+	}
+	if !strings.Contains(prompts[0], "chat answer 0") || !strings.Contains(prompts[0], "career answer") || strings.Contains(prompts[1], "PART 1") {
+		t.Fatalf("review section: %.500s", prompts[0])
+	}
+	h := m.history()
+	if len(h) != 1 || h[0].Reviewed != 4 || len(h[0].Review) != 1 || h[0].Review[0].Task != "chat task 0" || h[0].Review[0].Problem != "too long" {
+		t.Fatalf("history %+v", h)
+	}
+	if len(m.newWork()) != 0 {
+		t.Fatalf("reviewed work still new: %v", m.newWork())
+	}
+	AddWork(chat, Sample{System: "chat", Prompt: "later", Answer: "x"})
+	if n := m.newWork(); len(n) != 1 || len(n["chat"]) != 1 || n["chat"][0].Prompt != "later" {
+		t.Fatalf("after: %v", n)
+	}
+}

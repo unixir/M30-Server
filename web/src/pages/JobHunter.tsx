@@ -1,11 +1,11 @@
-import { Briefcase, Download, ExternalLink, FileText, Mail, Mailbox, Play } from 'lucide-react'
+import { Briefcase, ClipboardPaste, Download, ExternalLink, FileText, Mail, Mailbox, Play, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, Card, Empty, Input, Modal, PageHeader, toast } from '../components/ui'
 import { api, bytes, fileUrl, useApi, useUS1, type Entry } from '../lib/api'
 
-type Job = { ID: string; Title: string; Company: string; Location: string; URL: string; Status: string; Match: number; ApplyEmail: string; RemoteIntl: boolean; Folder: string; Seen: string; Reason: string; MakeErr: string; Pending: string[] | null }
+type Job = { ID: string; Source: string; Title: string; Company: string; Location: string; URL: string; Status: string; Match: number; ApplyEmail: string; RemoteIntl: boolean; Folder: string; Seen: string; Reason: string; MakeErr: string; Pending: string[] | null }
 
 export default function JobHunter() {
   const { user } = useUser()
@@ -33,26 +33,31 @@ function JobsList() {
   const [openId, setOpenId] = useState<string>()
   const open = data?.find((j) => j.ID === openId)
   const setOpen = (j?: Job) => setOpenId(j?.ID)
+  const [adding, setAdding] = useState(false)
   return (
     <Card className="p-6">
-      <h2 className="mb-4 flex items-center gap-2 font-semibold"><span className="rounded-xl bg-violet-500/15 p-1.5 text-violet-300"><Mailbox className="size-4" /></span>Jobs found{data ? ` (${data.length})` : ''}</h2>
+      <h2 className="mb-4 flex items-center gap-2 font-semibold"><span className="rounded-xl bg-violet-500/15 p-1.5 text-violet-300"><Mailbox className="size-4" /></span>Jobs found{data ? ` (${data.length})` : ''}
+        <Button className="ml-auto" icon={<Plus className="size-4" />} onClick={() => setAdding(true)}>Add a job</Button>
+      </h2>
       {!data?.length ? (
-        <Empty icon={<Briefcase className="size-8" />} title="Nothing yet">Matches appear here after the first search. Use “Run now” on the left.</Empty>
+        <Empty icon={<Briefcase className="size-8" />} title="Nothing yet">Matches appear here after the first search. Use “Run now” on the left, or add a job you found yourself.</Empty>
       ) : (
         <ul className="max-h-[36rem] space-y-2 overflow-auto">
           {data.map((j) => (
             <li key={j.ID} onClick={() => setOpen(j)} className="cursor-pointer rounded-2xl bg-white/[0.04] p-3 text-sm hover:bg-white/[0.08]">
               <div className="flex items-start gap-3">
-                <div className={'grid size-11 shrink-0 place-items-center rounded-xl text-sm font-bold ' + (j.Status === 'ready' ? 'bg-emerald-500/20 text-emerald-300' : j.Status === 'match' ? 'bg-amber-500/20 text-amber-300' : 'bg-white/10 text-zinc-300')}>{j.Match}%</div>
+                <div className={'grid size-11 shrink-0 place-items-center rounded-xl text-sm font-bold ' + (j.Status === 'ready' ? 'bg-emerald-500/20 text-emerald-300' : j.Status === 'match' ? 'bg-amber-500/20 text-amber-300' : 'bg-white/10 text-zinc-300')}>{unscored(j) ? '–' : `${j.Match}%`}</div>
                 <div className="min-w-0 flex-1">
                   <div className="font-medium leading-snug">{j.Title}</div>
-                  <div className="text-xs text-zinc-400">{j.Company} · {j.Location}</div>
+                  <div className="text-xs text-zinc-400">{[j.Company, j.Location].filter(Boolean).join(' · ')}</div>
                   <div className="mt-1 flex flex-wrap gap-1.5 text-[11px]">
                     {j.ApplyEmail && <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-violet-200">email: {j.ApplyEmail}</span>}
                     {j.RemoteIntl && <span className="rounded-full bg-cyan-500/20 px-2 py-0.5 text-cyan-200">remote, open to India</span>}
                     {j.Status === 'ready' && <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-emerald-200">resume ready: Drive → Jobs → {j.Folder}</span>}
-                    {j.Pending?.length ? <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-violet-200">creating {j.Pending.join(' + ').replace('cover', 'cover letter')}…</span>
+                    {j.Pending?.length ? <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-violet-200">{doing(j.Pending)}…</span>
                       : j.Status === 'match' && <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-amber-200">no resume yet: open to create</span>}
+                    {j.Source === 'Added by you' && <span className="rounded-full bg-white/10 px-2 py-0.5 text-zinc-300">added by you</span>}
+                    {j.Status === 'needtext' && !j.Pending?.length && <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-rose-200">couldn't read the page: open it to paste the description</span>}
                     {j.Status === 'low' && <span className="rounded-full bg-white/10 px-2 py-0.5 text-zinc-300">below your match level</span>}
                   </div>
                   {j.Reason && <div className="mt-1 text-xs text-zinc-500">{j.Reason}</div>}
@@ -64,6 +69,7 @@ function JobsList() {
         </ul>
       )}
       <Modal open={!!open} onClose={() => setOpen(undefined)} title={open?.Title}>{open && <JobDetails j={open} reload={reload} />}</Modal>
+      <Modal open={adding} onClose={() => setAdding(false)} title="Add a job you found">{adding && <AddJob done={() => { setAdding(false); reload() }} />}</Modal>
     </Card>
   )
 }
@@ -93,11 +99,12 @@ function JobDetails({ j, reload }: { j: Job; reload: () => void }) {
       <dl className="space-y-1.5">
         {row('Company', j.Company)}
         {row('Location', j.Location)}
-        {row('Match', `${j.Match}%`)}
+        {!unscored(j) && row('Match', `${j.Match}%`)}
         {row('Why', j.Reason)}
         {row('Apply email', j.ApplyEmail)}
-        {row('Found', new Date(j.Seen).toLocaleString())}
+        {!j.Seen.startsWith('0001') && row(j.Source === 'Added by you' ? 'Added' : 'Found', new Date(j.Seen).toLocaleString())}
       </dl>
+      {(j.Status === 'needtext' || j.Source === 'Added by you') && <PasteText j={j} reload={reload} />}
       {canMake && (
         <div className="space-y-1.5">
           <div className="flex gap-2">
@@ -105,7 +112,7 @@ function JobDetails({ j, reload }: { j: Job; reload: () => void }) {
             {makeBtn('cover', 'cover letter', '_CoverLetter.pdf', <Mail className="size-4" />)}
           </div>
           <p className="text-xs text-zinc-500">{pending.length ? 'Takes a minute or two; you can close this and come back.' : 'Each one uses Claude once, tailored to this posting.'}</p>
-          {j.MakeErr && <p className="text-xs text-rose-300">Last attempt failed: {j.MakeErr}</p>}
+          {j.MakeErr && j.Status !== 'needtext' && <p className="text-xs text-rose-300">Last attempt failed: {j.MakeErr}</p>}
         </div>
       )}
       {dir && (
@@ -119,7 +126,7 @@ function JobDetails({ j, reload }: { j: Job; reload: () => void }) {
           ))}
         </div>
       )}
-      {!canMake && <p className="text-zinc-500">Below your match level, so no resume or cover letter.</p>}
+      {!canMake && j.Status === 'low' && <p className="text-zinc-500">Below your match level, so no resume or cover letter.</p>}
       <a href={j.URL} target="_blank" rel="noreferrer noopener" className="block"><Button variant="primary" icon={<ExternalLink className="size-4" />} className="w-full justify-center">Open the posting to apply</Button></a>
     </div>
   )
@@ -270,3 +277,66 @@ function MailLog() {
     </details>
   )
 }
+
+const doing = (p: string[]) => p.map((k) => ({ add: 'reading the job', resume: 'creating resume', cover: 'creating cover letter' })[k] ?? k).join(' + ')
+const AREA = 'mt-1 block w-full resize-y rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-sm text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-violet-400/60'
+
+// A job found anywhere (Indeed, LinkedIn, a company site). The hunter reads the link when the site allows it;
+// many boards block that, so the description can be pasted instead. It's then scored against your resume.
+function AddJob({ done }: { done: () => void }) {
+  const [f, setF] = useState({ url: '', text: '', title: '', company: '', location: '' })
+  const [busy, setBusy] = useState(false)
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      await api('/api/jobhunter/add', { body: f })
+      toast(f.text.trim() ? 'Added: scoring it now (about a minute)' : 'Added: reading the link now (about a minute)')
+      done()
+    } catch (err) { toast((err as Error).message, 'err') } finally { setBusy(false) }
+  }
+  return (
+    <form onSubmit={submit} className="space-y-3 text-sm">
+      <label className="block text-zinc-400">Link to the job
+        <Input required type="url" value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} placeholder="https://in.indeed.com/viewjob?jk=…" className="mt-1" />
+      </label>
+      <label className="block text-zinc-400">Job description <span className="text-zinc-500">(optional: leave empty to let the app read the link)</span>
+        <textarea value={f.text} onChange={(e) => setF({ ...f, text: e.target.value })} rows={6} maxLength={30000} className={AREA}
+          placeholder="Paste the description here if the site needs a sign-in (Indeed and LinkedIn usually do)" />
+      </label>
+      <details>
+        <summary className="cursor-pointer text-zinc-400">Title, company, location (optional: read from the description if empty)</summary>
+        <div className="mt-2 grid gap-2 sm:grid-cols-3">
+          <Input value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} maxLength={200} placeholder="Title" aria-label="Title" />
+          <Input value={f.company} onChange={(e) => setF({ ...f, company: e.target.value })} maxLength={200} placeholder="Company" aria-label="Company" />
+          <Input value={f.location} onChange={(e) => setF({ ...f, location: e.target.value })} maxLength={200} placeholder="Location" aria-label="Location" />
+        </div>
+      </details>
+      <Button type="submit" variant="primary" loading={busy} icon={<Plus className="size-4" />} className="w-full">Add job</Button>
+    </form>
+  )
+}
+
+// Paste (or replace) the description of a job you added, e.g. when its page couldn't be read.
+function PasteText({ j, reload }: { j: Job; reload: () => void }) {
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const need = j.Status === 'needtext'
+  const reading = !!j.Pending?.includes('add')
+  const save = async () => {
+    setBusy(true)
+    try { await api('/api/jobhunter/add', { body: { url: j.URL, text } }); toast('Saved: scoring it now (about a minute)'); setText(''); reload() } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false) }
+  }
+  return (
+    <div className="space-y-1.5">
+      {need && j.MakeErr && <p className="text-xs text-amber-300">{j.MakeErr}</p>}
+      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={need ? 6 : 3} maxLength={30000} aria-label="Job description" className={AREA}
+        placeholder={need ? 'Open the job link, copy the whole description and paste it here' : 'Paste a fuller description to score it again (optional)'} />
+      <Button icon={<ClipboardPaste className="size-4" />} loading={busy || reading} disabled={!text.trim()} onClick={save} className="w-full">
+        {reading ? 'Reading it…' : 'Use this description'}
+      </Button>
+    </div>
+  )
+}
+// Not scored yet: still being read, waiting for a pasted description, or the AI couldn't be reached.
+const unscored = (j: Job) => j.Status === 'adding' || j.Status === 'needtext' || j.Reason?.startsWith('Not scored')

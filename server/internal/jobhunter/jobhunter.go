@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -44,6 +45,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("GET /api/jobhunter/mails", admin(s.mails))
 	mux.Handle("GET /api/jobhunter/jobs", admin(s.jobs))
 	mux.Handle("POST /api/jobhunter/make", admin(s.make))
+	mux.Handle("POST /api/jobhunter/add", admin(s.add))
 	mux.Handle("PUT /api/jobhunter/keys", admin(s.putKeys))
 }
 
@@ -233,6 +235,7 @@ func (s *Service) mails(w http.ResponseWriter, _ *http.Request) {
 
 type jobView struct {
 	ID         string
+	Source     string
 	Title      string
 	Company    string
 	Location   string
@@ -267,9 +270,10 @@ func (s *Service) reqFile(kind, id string) string {
 // and near misses (50%+), best first. Rejected and filtered-out postings stay in the daemon's state file only.
 func (s *Service) jobs(w http.ResponseWriter, _ *http.Request) {
 	out := []jobView{}
-	for _, j := range s.state() {
-		if j.Status == "ready" || j.Status == "match" || (j.Status == "low" && j.Match >= 50) {
-			for _, k := range kinds {
+	st := s.state()
+	for _, j := range st {
+		if j.Status == "ready" || j.Status == "match" || j.Status == "needtext" || (j.Status == "low" && j.Match >= 50) {
+			for _, k := range append(kinds, "add") {
 				if _, err := os.Stat(s.reqFile(k, j.ID)); err == nil {
 					j.Pending = append(j.Pending, k)
 				}
@@ -277,7 +281,11 @@ func (s *Service) jobs(w http.ResponseWriter, _ *http.Request) {
 			out = append(out, j)
 		}
 	}
-	sort.Slice(out, func(i, k int) bool {
+	out = append(s.adding(st), out...)
+	sort.SliceStable(out, func(i, k int) bool {
+		if a, b := out[i].Status == "adding" || out[i].Status == "needtext", out[k].Status == "adding" || out[k].Status == "needtext"; a != b {
+			return a // yours to act on first
+		}
 		if (out[i].Status == "ready") != (out[k].Status == "ready") {
 			return out[i].Status == "ready"
 		}
@@ -319,4 +327,75 @@ func (s *Service) make(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// addReq is a job the owner found elsewhere: the daemon reads the link (or uses the pasted description), scores it
+// and lists it (its manual.go). Re-adding the same link updates it, e.g. to paste a description it couldn't read.
+type addReq struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	URL      string `json:"url"`
+	Title    string `json:"title"`
+	Company  string `json:"company"`
+	Location string `json:"location"`
+	Text     string `json:"text"`
+}
+
+func manualID(u string) string {
+	h := sha256.Sum256([]byte(u))
+	return "manual-" + hex.EncodeToString(h[:6])
+}
+
+func (s *Service) add(w http.ResponseWriter, r *http.Request) {
+	var in addReq
+	if !httpx.Read(w, r, &in) {
+		return
+	}
+	in.URL = strings.TrimSpace(in.URL)
+	if u, err := url.Parse(in.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(in.URL) > 2000 {
+		httpx.Error(w, 400, "give the job's full link, starting with https://")
+		return
+	}
+	if len(in.Title) > 200 || len(in.Company) > 200 || len(in.Location) > 200 || len(in.Text) > 30000 {
+		httpx.Error(w, 400, "too long: titles up to 200 characters, the description up to 30,000")
+		return
+	}
+	in.Kind, in.ID, in.Text = "add", manualID(in.URL), strings.TrimSpace(in.Text)
+	b, _ := json.Marshal(in)
+	p := s.reqFile("add", in.ID)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	if err := os.WriteFile(p+".tmp", b, 0o644); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	if err := os.Rename(p+".tmp", p); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	httpx.JSON(w, http.StatusAccepted, map[string]string{"id": in.ID})
+}
+
+// adding lists added jobs the daemon hasn't picked up yet (it checks every 30 s), so they show at once.
+func (s *Service) adding(st map[string]jobView) []jobView {
+	out := []jobView{}
+	names, _ := filepath.Glob(filepath.Join(s.Dir, "requests", "add-*.json"))
+	for _, p := range names {
+		var q addReq
+		b, err := os.ReadFile(p)
+		if err != nil || json.Unmarshal(b, &q) != nil {
+			continue
+		}
+		if _, known := st[q.ID]; known {
+			continue // listed already, marked Pending "add"
+		}
+		title := q.Title
+		if title == "" {
+			title = q.URL
+		}
+		out = append(out, jobView{ID: q.ID, Source: "Added by you", Title: title, Company: q.Company, URL: q.URL, Status: "adding", Pending: []string{"add"}})
+	}
+	return out
 }

@@ -111,16 +111,18 @@ func main() {
 	st := &stocks.Service{DB: db, Work: filepath.Join(data, "stocks-work"), JobHunterDir: jhDir, US1: os.Getenv("M30_LOCALAI_URL"), US1Dir: us1Dir} // admin-only stock analyst
 	st.Routes(mux, au.Require)
 	// UniSense-1 (US-1): chat with the LLM on the owner's PC, relayed over the home Wi-Fi (admin-only, off if unset).
-	// Improve has Claude grade US-1 on examples the apps kept and rewrite US-1's instructions.
+	// Improve has Claude review what US-1 did for each app since last time, grade it and rewrite its instructions.
 	// Career coach: a study plan, 10 daily questions and a chat for moving into a full-stack .NET job (admin-only).
-	cr := &career.Service{Dir: filepath.Join(data, "career"), US1: os.Getenv("M30_LOCALAI_URL"), Claude: st.AskClaude}
+	cr := &career.Service{Dir: filepath.Join(data, "career"), US1: os.Getenv("M30_LOCALAI_URL"), US1Dir: us1Dir, Claude: st.AskClaude}
 	cr.Routes(mux, au.Require)
-	imp := &localai.Improver{Dir: us1Dir, Samples: map[string]string{"stocks": filepath.Join(us1Dir, "samples-stocks.json")}, Claude: st.AskClaude}
+	imp := &localai.Improver{Dir: us1Dir, Samples: map[string]string{"stocks": filepath.Join(us1Dir, "samples-stocks.json")}, Claude: st.AskClaude,
+		Work: map[string]string{"stocks": filepath.Join(us1Dir, "work-stocks.json"), "career": filepath.Join(us1Dir, "work-career.json"), "chat": filepath.Join(us1Dir, "work-chat.json")}}
 	if jhDir != "" { // the job hunter daemon keeps its examples and reads its instructions in its own folder
 		imp.Samples["jobs"], imp.JobsGuide = filepath.Join(jhDir, "us1-samples.json"), filepath.Join(jhDir, "us1-guide.txt")
+		imp.Work["jobs"] = filepath.Join(jhDir, "us1-work.json")
 		cr.ResumeFile = filepath.Join(jhDir, "resume.json") // the coach starts from what the resume says they know
 	}
-	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Improve: imp, Chats: &localai.Chats{Dir: filepath.Join(us1Dir, "chats")}}).Routes(mux, au.Require)
+	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Improve: imp, Chats: &localai.Chats{Dir: filepath.Join(us1Dir, "chats"), Work: imp.Work["chat"]}}).Routes(mux, au.Require)
 	si.Routes(mux, noGuest)
 	mux.Handle("/dav/", davHandler(data, movies, au, acc, ph))
 	// Runs a query: with one DB connection, a stuck connection freezes logins while static pages still load.

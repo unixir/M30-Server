@@ -124,6 +124,9 @@ export default function HomeAI() {
   const box = useRef<HTMLTextAreaElement>(null)
   const [picking, setPicking] = useState(false) // the chat list, opened on phones
   const { data: info } = useApi<{ pc: string }>(user.admin ? '/api/localai/info' : null)
+  // What Improve US-1 taught it for chatting (Claude reviews its chat answers); not for Mini, a different model.
+  const { data: imp } = useApi<{ guide?: Record<string, string> }>(user.admin ? '/api/localai/improve' : null)
+  const learned = (t: string) => (t === 'pc' && imp?.guide?.chat?.trim() ? [{ role: 'system', content: `Extra instructions learned for you (follow them):\n${imp.guide.chat}` }] : [])
   const chat = chats.find((c) => c.id === cur)
 
   // Chats live on the M30, so every device sees the same ones. The list (titles and when each changed) is
@@ -268,7 +271,7 @@ export default function HomeAI() {
         show(base)
       }
       step('connect')
-      const res = await ask(srv, { stream: true, return_progress: true, timings_per_token: true, messages: [...base, mine].map(wire) }, ac.signal)
+      const res = await ask(srv, { stream: true, return_progress: true, timings_per_token: true, messages: [...learned(target), ...[...base, mine].map(wire)] }, ac.signal)
       step('read')
       const rd = res.body!.pipeThrough(new TextDecoderStream()).getReader()
       let buf = ''

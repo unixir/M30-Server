@@ -235,3 +235,39 @@ func TestUS1OnlyWhileUp(t *testing.T) {
 		t.Fatalf("unknown ai: want 400, got %d", rr.Code)
 	}
 }
+
+func TestAddJobByLink(t *testing.T) {
+	_, h, dir := setup(t)
+	if rr := do(h, false, "POST", "/api/jobhunter/add", `{"url":"https://indeed.com/viewjob?jk=1"}`); rr.Code != 403 {
+		t.Fatalf("non-admin: %d", rr.Code)
+	}
+	for _, bad := range []string{`{"url":"indeed.com/x"}`, `{"url":"javascript:alert(1)"}`, `{"url":"file:///etc/passwd"}`, `{"url":"https://x.io","title":"` + strings.Repeat("t", 201) + `"}`} {
+		if rr := do(h, true, "POST", "/api/jobhunter/add", bad); rr.Code != 400 {
+			t.Fatalf("%s: %d", bad, rr.Code)
+		}
+	}
+	rr := do(h, true, "POST", "/api/jobhunter/add", `{"url":" https://indeed.com/viewjob?jk=1 ","text":"  We need a .NET dev  "}`)
+	if rr.Code != 202 {
+		t.Fatalf("add: %d %s", rr.Code, rr.Body)
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "requests", "add-*.json"))
+	b, _ := os.ReadFile(files[0])
+	var q addReq
+	_ = json.Unmarshal(b, &q)
+	if len(files) != 1 || q.Kind != "add" || q.URL != "https://indeed.com/viewjob?jk=1" || q.Text != "We need a .NET dev" || q.ID != manualID(q.URL) {
+		t.Fatalf("request %v: %s", files, b)
+	}
+	var got []jobView // shown at once, before the daemon has read it, ahead of other jobs
+	_ = os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"Jobs":{"m:1":{"ID":"m:1","Status":"match","Match":90,"Priority":90}}}`), 0o644)
+	_ = json.Unmarshal(do(h, true, "GET", "/api/jobhunter/jobs", "").Body.Bytes(), &got)
+	if len(got) != 2 || got[0].Status != "adding" || got[0].Title != q.URL || got[0].Source != "Added by you" {
+		t.Fatalf("jobs = %+v", got)
+	}
+	// Once the daemon has it, it's listed once; one it couldn't read asks for the description.
+	_ = os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"Jobs":{"`+q.ID+`":{"ID":"`+q.ID+`","Status":"needtext","MakeErr":"paste it"}}}`), 0o644)
+	got = nil
+	_ = json.Unmarshal(do(h, true, "GET", "/api/jobhunter/jobs", "").Body.Bytes(), &got)
+	if len(got) != 1 || got[0].Status != "needtext" || fmt.Sprint(got[0].Pending) != "[add]" {
+		t.Fatalf("jobs = %+v", got)
+	}
+}

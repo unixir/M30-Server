@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,8 +20,9 @@ import (
 // Chats keeps the UniSense-1 chats on this server, so every device the owner uses sees the same ones: one JSON
 // file per chat, in a folder per user. The page owns the chat's shape; the server only needs its id and title.
 type Chats struct {
-	Dir string
-	mu  sync.Mutex
+	Dir  string
+	Work string // US-1's chat answers are logged here for Improve to review ("" = not logged)
+	mu   sync.Mutex
 }
 
 // ChatMeta is a chat as the list shows it; At is when it last changed, which tells other devices to reload it.
@@ -126,6 +128,7 @@ func (c *Chats) put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info, _ := os.Stat(f)
+	c.logAnswer(m.Msgs)
 	httpx.JSON(w, 200, ChatMeta{ID: m.ID, Title: m.Title, At: info.ModTime()})
 }
 
@@ -143,4 +146,37 @@ func (c *Chats) del(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(204)
+}
+
+// logAnswer records a chat's newest US-1 answer (from the PC model, not Mini) with the messages before it, once.
+// The page saves after each finished reply, so the last message is the new answer.
+func (c *Chats) logAnswer(raw json.RawMessage) {
+	if c.Work == "" {
+		return
+	}
+	var msgs []struct{ Role, Content, By string }
+	if json.Unmarshal(raw, &msgs) != nil || len(msgs) < 2 {
+		return
+	}
+	last := msgs[len(msgs)-1]
+	if last.Role != "assistant" || last.By != "pc" || strings.TrimSpace(last.Content) == "" {
+		return
+	}
+	var done []Sample
+	if b, err := os.ReadFile(c.Work); err == nil && json.Unmarshal(b, &done) == nil {
+		for _, s := range done {
+			if s.Answer == last.Content {
+				return // saved again (renamed, synced): logged already
+			}
+		}
+	}
+	var p strings.Builder
+	for _, m := range msgs[max(0, len(msgs)-7) : len(msgs)-1] {
+		who := map[string]string{"user": "Owner", "assistant": "US-1", "summary": "Summary of the earlier chat"}[m.Role]
+		if who == "" {
+			continue
+		}
+		fmt.Fprintf(&p, "%s: %s\n\n", who, clip(m.Content, 2000))
+	}
+	AddWork(c.Work, Sample{Prompt: strings.TrimSpace(p.String()), Answer: last.Content})
 }

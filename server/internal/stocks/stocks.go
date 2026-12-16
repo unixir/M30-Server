@@ -932,6 +932,13 @@ func (s *Service) askUS1(ctx context.Context, system, prompt, tools string, imgs
 	}
 	a, in, out, err := localai.Ask(ctx, s.US1, system, prompt, urls, 0)
 	log.Printf("stocks: UniSense-1 read %d tokens, wrote %d", in, out)
+	if err == nil && s.US1Dir != "" { // reviewed by Claude at the next Improve
+		p := prompt
+		if len(urls) > 0 {
+			p += fmt.Sprintf("\n[%d image(s) attached]", len(urls))
+		}
+		localai.AddWork(filepath.Join(s.US1Dir, "work-stocks.json"), localai.Sample{System: system, Prompt: p, Answer: a})
+	}
 	return a, in, out, err
 }
 
