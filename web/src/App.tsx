@@ -1,9 +1,10 @@
 import { AnimatePresence, motion } from 'motion/react'
-import { Bot, Briefcase, CheckCircle2, Cloud, Command, Film, FolderOpen, Image, LayoutDashboard, LogOut, Magnet, MoreHorizontal, Search, Settings as Cog, TrendingUp, TriangleAlert, X } from 'lucide-react'
+import { Bot, Briefcase, CheckCircle2, GraduationCap, Cloud, Command, Film, FolderOpen, Image, LayoutDashboard, LogOut, Magnet, MoreHorizontal, Search, Settings as Cog, TrendingUp, TriangleAlert, X } from 'lucide-react'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { cx, Progress, Spinner, Toaster } from './components/ui'
 import { api, bytes, clearUploads, useUploads, type User } from './lib/api'
+import Career from './pages/Career'
 import Dashboard from './pages/Dashboard'
 import HomeAI from './pages/HomeAI'
 import Drive from './pages/Drive'
@@ -26,6 +27,7 @@ const NAV = [
   { to: '/torrents', label: 'Torrents', icon: Magnet },
   { to: '/jobs', label: 'Job Hunter', icon: Briefcase, admin: true },
   { to: '/stocks', label: 'Stocks', icon: TrendingUp, admin: true },
+  { to: '/career', label: 'Career', icon: GraduationCap, admin: true },
   { to: '/ai', label: 'UniSense-1', icon: Bot, admin: true },
   { to: '/settings', label: 'Settings', icon: Cog },
 ]
@@ -139,6 +141,7 @@ function Shell() {
               <Route path="/torrents" element={only(<Torrents />)} />
               <Route path="/jobs" element={only(<JobHunter />)} />
               <Route path="/stocks" element={only(<Stocks />)} />
+              <Route path="/career" element={only(<Career />)} />
               <Route path="/ai" element={only(<HomeAI />)} />
               <Route path="/settings" element={<Settings />} />
             </Routes>

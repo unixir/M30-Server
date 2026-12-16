@@ -1,10 +1,11 @@
 import { motion } from 'motion/react'
-import { Bot, Briefcase, BatteryCharging, BatteryMedium, Cpu, Film, HardDrive, Image, Magnet, MemoryStick, Sparkles, Thermometer, Timer, Upload } from 'lucide-react'
+import { Bot, Briefcase, BatteryCharging, Flame, GraduationCap, BatteryMedium, Cpu, Film, HardDrive, Image, Magnet, MemoryStick, Sparkles, Thermometer, Timer, Upload } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, Card, cx, Progress, toast, US1Badge } from '../components/ui'
 import { api, bytes, duration, useApi, useUS1, type SystemInfo, type Torrent, type US1 } from '../lib/api'
+import type { CareerData } from './Career'
 
 function Ring({ value, children, warn }: { value: number; children: ReactNode; warn?: boolean }) {
   const r = 42, c = 2 * Math.PI * r
@@ -73,6 +74,25 @@ function US1Card({ us1 }: { us1: US1 }) {
   )
 }
 
+// The career coach's daily nudge: today's questions, the streak, and the weakest topic to study.
+function CareerCard() {
+  const { data: c } = useApi<CareerData>('/api/career')
+  const next = [...(c?.topics ?? [])].sort((a, b) => a.level - b.level)[0]
+  const left = c ? Math.max(0, c.goal - c.today) : 0
+  return (
+    <Link to="/career" className="mb-4 flex flex-wrap items-center gap-4 rounded-3xl border border-white/10 bg-gradient-to-r from-emerald-500/15 to-cyan-500/10 p-5 transition hover:border-emerald-400/40">
+      <div className="rounded-2xl bg-white/10 p-3"><GraduationCap className="size-6 text-emerald-200" /></div>
+      <div className="min-w-0 flex-1">
+        <div className="font-semibold">Career coach</div>
+        <div className="text-sm text-zinc-400">{!c ? 'Loading…' : left ? `${left} question${left === 1 ? '' : 's'} left today` : 'Today\u2019s 10 are done. Nice!'}{next && <> · study next: <b className="text-zinc-300">{next.name}</b></>}</div>
+        {c && <Progress value={Math.min(100, (c.today / c.goal) * 100)} className="mt-2 max-w-xs" />}
+      </div>
+      {!!c?.streak && <span className="flex items-center gap-1 text-sm text-orange-300"><Flame className="size-4" />{c.streak} day{c.streak === 1 ? '' : 's'}</span>}
+      <span className="text-sm text-emerald-300">{left ? 'Answer now →' : 'Open →'}</span>
+    </Link>
+  )
+}
+
 export default function Dashboard() {
   const { user } = useUser()
   const { data: s } = useApi<SystemInfo>('/api/system', 5000)
@@ -92,6 +112,7 @@ export default function Dashboard() {
       </div>
 
       {user.admin && us1 !== 'none' && <US1Card us1={us1} />}
+      {user.admin && <CareerCard />}
 
       {user.admin && (
         <Link to="/jobs" className="mb-4 flex items-center gap-4 rounded-3xl border border-white/10 bg-gradient-to-r from-violet-500/20 to-cyan-500/10 p-5 transition hover:border-violet-400/40">

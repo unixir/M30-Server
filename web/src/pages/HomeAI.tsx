@@ -1,8 +1,8 @@
 import { Bot, FileText, Paperclip, Plus, Send, Square, Trash2, X } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
-import { Button, Card, cx, Empty, IconButton, PageHeader, Spinner, toast, US1Badge } from '../components/ui'
+import { Button, Card, cx, Empty, IconButton, Md, PageHeader, Spinner, toast, US1Badge } from '../components/ui'
 import { api, shrink, useApi, useUS1 } from '../lib/api'
 
 // Chat with the LLM on the owner's PC. The server relays /api/localai/* to llama-server over the home Wi-Fi;
@@ -308,14 +308,3 @@ function Chips({ list, onRemove }: { list: Attach[]; onRemove?: (i: number) => v
   ))}</>
 }
 
-// Just enough markdown for chat answers: ``` blocks, `code` and **bold**. No HTML is ever injected.
-function Md({ text }: { text: string }) {
-  return <>{text.split('```').map((part, i) => i % 2
-    ? <pre key={i} className="my-2 overflow-x-auto rounded-xl bg-black/40 p-3 text-xs"><code>{part.replace(/^[\w+#.-]*\n/, '')}</code></pre>
-    : <span key={i} className="whitespace-pre-wrap">{inline(part)}</span>)}</>
-}
-function inline(s: string): ReactNode[] {
-  return s.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map((p, i) =>
-    p.length > 2 && p[0] === '`' ? <code key={i} className="rounded bg-white/10 px-1 text-[0.9em]">{p.slice(1, -1)}</code>
-      : p.length > 4 && p.startsWith('**') ? <strong key={i}>{p.slice(2, -2)}</strong> : p)
-}

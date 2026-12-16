@@ -18,6 +18,7 @@ import (
 
 	"m30cloud/internal/access"
 	"m30cloud/internal/auth"
+	"m30cloud/internal/career"
 	"m30cloud/internal/drive"
 	"m30cloud/internal/ftpd"
 	"m30cloud/internal/jobhunter"
@@ -111,9 +112,13 @@ func main() {
 	st.Routes(mux, au.Require)
 	// UniSense-1 (US-1): chat with the LLM on the owner's PC, relayed over the home Wi-Fi (admin-only, off if unset).
 	// Improve has Claude grade US-1 on examples the apps kept and rewrite US-1's instructions.
+	// Career coach: a study plan, 10 daily questions and a chat for moving into a full-stack .NET job (admin-only).
+	cr := &career.Service{Dir: filepath.Join(data, "career"), US1: os.Getenv("M30_LOCALAI_URL"), Claude: st.AskClaude}
+	cr.Routes(mux, au.Require)
 	imp := &localai.Improver{Dir: us1Dir, Samples: map[string]string{"stocks": filepath.Join(us1Dir, "samples-stocks.json")}, Claude: st.AskClaude}
 	if jhDir != "" { // the job hunter daemon keeps its examples and reads its instructions in its own folder
 		imp.Samples["jobs"], imp.JobsGuide = filepath.Join(jhDir, "us1-samples.json"), filepath.Join(jhDir, "us1-guide.txt")
+		cr.ResumeFile = filepath.Join(jhDir, "resume.json") // the coach starts from what the resume says they know
 	}
 	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Improve: imp}).Routes(mux, au.Require)
 	si.Routes(mux, noGuest)

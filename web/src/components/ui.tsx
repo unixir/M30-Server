@@ -175,3 +175,15 @@ export function US1Badge({ h }: { h: US1 }) {
   const [dot, text] = { checking: ['bg-zinc-500', 'Checking US-1…'], ok: ['bg-emerald-400', 'US-1 online'], loading: ['bg-amber-400', 'US-1 loading'], off: ['bg-rose-400', 'US-1 offline'], none: ['bg-zinc-600', 'US-1 not set up'] }[h]
   return <span className="flex w-fit items-center gap-2 rounded-2xl bg-white/[0.06] px-3 py-2 text-sm text-zinc-300"><span className={cx('size-2 rounded-full', dot)} />{text}</span>
 }
+
+// Just enough markdown for chat answers: ``` blocks, `code` and **bold**. No HTML is ever injected.
+export function Md({ text }: { text: string }) {
+  return <>{text.split('```').map((part, i) => i % 2
+    ? <pre key={i} className="my-2 overflow-x-auto rounded-xl bg-black/40 p-3 text-xs"><code>{part.replace(/^[\w+#.-]*\n/, '')}</code></pre>
+    : <span key={i} className="whitespace-pre-wrap">{inline(part)}</span>)}</>
+}
+function inline(s: string): ReactNode[] {
+  return s.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map((p, i) =>
+    p.length > 2 && p[0] === '`' ? <code key={i} className="rounded bg-white/10 px-1 text-[0.9em]">{p.slice(1, -1)}</code>
+      : p.length > 4 && p.startsWith('**') ? <strong key={i}>{p.slice(2, -2)}</strong> : p)
+}
