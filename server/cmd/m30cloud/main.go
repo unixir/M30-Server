@@ -106,10 +106,16 @@ func main() {
 	acc.Routes(mux, au.Require)
 	(&jobhunter.Service{Dir: os.Getenv("M30_JOBHUNTER_DIR"), US1: os.Getenv("M30_LOCALAI_URL")}).Routes(mux, au.Require) // admin panel for the job hunter daemon, off if unset
 	tm.Routes(mux, noGuest)
-	st := &stocks.Service{DB: db, Work: filepath.Join(data, "stocks-work"), JobHunterDir: os.Getenv("M30_JOBHUNTER_DIR"), US1: os.Getenv("M30_LOCALAI_URL")} // admin-only stock analyst
+	us1Dir, jhDir := filepath.Join(data, "us1"), os.Getenv("M30_JOBHUNTER_DIR")
+	st := &stocks.Service{DB: db, Work: filepath.Join(data, "stocks-work"), JobHunterDir: jhDir, US1: os.Getenv("M30_LOCALAI_URL"), US1Dir: us1Dir} // admin-only stock analyst
 	st.Routes(mux, au.Require)
-	// Home AI: chat with the LLM on the owner's PC, relayed over the home Wi-Fi (admin-only, off if unset)
-	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC")}).Routes(mux, au.Require)
+	// UniSense-1 (US-1): chat with the LLM on the owner's PC, relayed over the home Wi-Fi (admin-only, off if unset).
+	// Improve has Claude grade US-1 on examples the apps kept and rewrite US-1's instructions.
+	imp := &localai.Improver{Dir: us1Dir, Samples: map[string]string{"stocks": filepath.Join(us1Dir, "samples-stocks.json")}, Claude: st.AskClaude}
+	if jhDir != "" { // the job hunter daemon keeps its examples and reads its instructions in its own folder
+		imp.Samples["jobs"], imp.JobsGuide = filepath.Join(jhDir, "us1-samples.json"), filepath.Join(jhDir, "us1-guide.txt")
+	}
+	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Improve: imp}).Routes(mux, au.Require)
 	si.Routes(mux, noGuest)
 	mux.Handle("/dav/", davHandler(data, movies, au, acc, ph))
 	// Runs a query: with one DB connection, a stuck connection freezes logins while static pages still load.

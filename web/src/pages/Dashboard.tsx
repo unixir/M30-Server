@@ -1,10 +1,10 @@
 import { motion } from 'motion/react'
-import { Bot, Briefcase, BatteryCharging, BatteryMedium, Cpu, Film, HardDrive, Image, Magnet, MemoryStick, Thermometer, Timer, Upload } from 'lucide-react'
+import { Bot, Briefcase, BatteryCharging, BatteryMedium, Cpu, Film, HardDrive, Image, Magnet, MemoryStick, Sparkles, Thermometer, Timer, Upload } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useUser } from '../App'
-import { Card, cx, Progress, US1Badge } from '../components/ui'
-import { bytes, duration, useApi, useUS1, type SystemInfo, type Torrent } from '../lib/api'
+import { Button, Card, cx, Progress, toast, US1Badge } from '../components/ui'
+import { api, bytes, duration, useApi, useUS1, type SystemInfo, type Torrent, type US1 } from '../lib/api'
 
 function Ring({ value, children, warn }: { value: number; children: ReactNode; warn?: boolean }) {
   const r = 42, c = 2 * Math.PI * r
@@ -36,6 +36,43 @@ function Stat({ icon, label, value, sub, warn, delay = 0 }: { icon: ReactNode; l
   )
 }
 
+type Improve = {
+  running: boolean; step: string; samples: Record<string, number>
+  history: { at: string; before: number; after: number; kept: boolean; notes?: string; error?: string; tokens: number }[]
+}
+
+// UniSense-1's status, with the Improve button: Claude grades US-1 on tasks it did for Stocks and Job Hunter
+// and rewrites US-1's instructions. Only while the PC is on, so it's pressed by hand after turning the PC on.
+function US1Card({ us1 }: { us1: US1 }) {
+  const { data: imp, reload } = useApi<Improve>('/api/localai/improve', 5000)
+  const last = imp?.history.at(-1)
+  const examples = Object.values(imp?.samples ?? {}).reduce((a, b) => a + b, 0)
+  const improve = async () => {
+    try { await api('/api/localai/improve', { method: 'POST', body: {} }); toast('Improving UniSense-1: this takes a while, you can leave this page'); reload() } catch (e) { toast((e as Error).message, 'err') }
+  }
+  const score = (n: number) => (n < 0 ? '–' : n.toFixed(1))
+  return (
+    <Card className="mb-4 flex flex-wrap items-center gap-4 p-5">
+      <Link to="/ai" className="flex min-w-0 flex-1 items-center gap-4">
+        <div className="rounded-2xl bg-white/10 p-3"><Bot className="size-6 text-cyan-200" /></div>
+        <div className="min-w-0"><div className="font-semibold">UniSense-1</div><div className="text-sm text-zinc-400">{{ ok: 'Your own AI is ready: chat with it, or pick it in Stocks and Job Hunter', loading: 'Your PC is loading the model, it takes a minute or two', off: 'Your PC is off or US-1 isn’t started: the apps use Claude meanwhile', checking: 'Checking your PC…', none: '' }[us1]}</div></div>
+      </Link>
+      <US1Badge h={us1} />
+      <Button onClick={improve} loading={imp?.running} disabled={us1 !== 'ok' || !imp || imp.running || examples === 0} icon={<Sparkles className="size-4" />}>
+        {imp?.running ? 'Improving…' : 'Improve US-1'}
+      </Button>
+      {imp && (
+        <div className="w-full space-y-0.5 text-xs text-zinc-500">
+          {imp.running ? <div className="text-violet-300">{imp.step}</div>
+            : last && <div>Last run {new Date(last.at).toLocaleString()}: score {score(last.before)} → {score(last.after)} of 10{last.kept ? ', new instructions kept' : ', no better instructions found'}{last.error && <span className="text-rose-300"> · {last.error}</span>}{last.notes && <span className="block text-zinc-400">{last.notes}</span>}</div>}
+          {!imp.running && <div>{examples === 0 ? 'Nothing to learn from yet: Stocks and Job Hunter keep their recent Claude tasks as examples.'
+            : <>Improve has Claude grade US-1 on {examples} recent task{examples === 1 ? '' : 's'} from Stocks and Job Hunter and rewrite its instructions (about 50–100K Claude tokens, US-1 is busy meanwhile).</>}</div>}
+        </div>
+      )}
+    </Card>
+  )
+}
+
 export default function Dashboard() {
   const { user } = useUser()
   const { data: s } = useApi<SystemInfo>('/api/system', 5000)
@@ -54,13 +91,7 @@ export default function Dashboard() {
         <p className="mt-1 text-sm text-zinc-400">{s ? <>Server <b className="text-zinc-300">{s.hostname}</b> has been up for {duration(s.uptime)}</> : 'Connecting to your server…'}</p>
       </div>
 
-      {user.admin && (
-        <Link to="/ai" className="mb-4 flex items-center gap-4 rounded-3xl border border-white/10 bg-white/[0.04] p-5 transition hover:border-violet-400/40">
-          <div className="rounded-2xl bg-white/10 p-3"><Bot className="size-6 text-cyan-200" /></div>
-          <div className="min-w-0 flex-1"><div className="font-semibold">UniSense-1</div><div className="text-sm text-zinc-400">{{ ok: 'Your own AI is ready: chat with it, or pick it in Stocks and Job Hunter', loading: 'Your PC is loading the model, it takes a minute or two', off: 'Your PC is off or US-1 isn’t started: the apps use Claude meanwhile', checking: 'Checking your PC…', none: 'Not set up on this server' }[us1]}</div></div>
-          <US1Badge h={us1} />
-        </Link>
-      )}
+      {user.admin && us1 !== 'none' && <US1Card us1={us1} />}
 
       {user.admin && (
         <Link to="/jobs" className="mb-4 flex items-center gap-4 rounded-3xl border border-white/10 bg-gradient-to-r from-violet-500/20 to-cyan-500/10 p-5 transition hover:border-violet-400/40">

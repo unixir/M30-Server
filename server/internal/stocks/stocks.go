@@ -35,6 +35,7 @@ type Service struct {
 	Work         string // empty folder the Claude CLI runs in (no project files get picked up)
 	JobHunterDir string // its .env holds CLAUDE_CODE_OAUTH_TOKEN; read on every call, so a renewed token needs no restart
 	US1          string // UniSense-1 (llama-server on the owner's PC); used when the model setting is "us-1"
+	US1Dir       string // UniSense-1's learned instructions and the example tasks kept to improve them
 
 	mu         sync.Mutex
 	running    bool
@@ -831,6 +832,19 @@ func (s *Service) askWith(ctx context.Context, system, prompt, tools string, tim
 		log.Printf("stocks: UniSense-1 is offline, asking Claude Haiku instead")
 		model = "haiku"
 	}
+	a, in, out, err := s.claudeCLI(ctx, model, s.setting("stocks_effort"), system, prompt, tools, timeout, imgs)
+	if err == nil && len(imgs) == 0 && s.US1Dir != "" { // a real task with Claude's answer: an example to improve US-1 with
+		localai.AddSample(filepath.Join(s.US1Dir, "samples-stocks.json"), localai.Sample{System: system, Prompt: prompt, Answer: a})
+	}
+	return a, in, out, err
+}
+
+// AskClaude asks Claude Sonnet without tools; UniSense-1's improver uses it to grade and rewrite US-1's instructions.
+func (s *Service) AskClaude(ctx context.Context, system, prompt string) (string, int, int, error) {
+	return s.claudeCLI(ctx, "sonnet", "off", system, prompt, "", 15*time.Minute, nil)
+}
+
+func (s *Service) claudeCLI(ctx context.Context, model, effort, system, prompt, tools string, timeout time.Duration, imgs []Image) (string, int, int, error) {
 	token := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")
 	if b, err := os.ReadFile(filepath.Join(s.JobHunterDir, ".env")); err == nil && s.JobHunterDir != "" {
 		for _, l := range strings.Split(string(b), "\n") {
@@ -851,7 +865,7 @@ func (s *Service) askWith(ctx context.Context, system, prompt, tools string, tim
 	if err := os.MkdirAll(s.Work, 0o755); err != nil {
 		return "", 0, 0, err
 	}
-	args := cliArgs(model, s.setting("stocks_effort"), system, tools)
+	args := cliArgs(model, effort, system, tools)
 	stdin := prompt
 	if len(imgs) > 0 {
 		args[2] = "stream-json" // the --output-format value; stream-json input requires it
@@ -911,11 +925,12 @@ func (s *Service) askUS1(ctx context.Context, system, prompt, tools string, imgs
 	if tools != "" {
 		system += "\n\nYou cannot search the web or open links: answer from the information in this message, and say when you would need fresher data."
 	}
+	system = localai.WithGuide(system, localai.LoadGuide(s.US1Dir)["stocks"])
 	urls := make([]string, len(imgs))
 	for i, im := range imgs {
 		urls[i] = "data:" + im.Type + ";base64," + im.Data
 	}
-	a, in, out, err := localai.Ask(ctx, s.US1, system, prompt, urls)
+	a, in, out, err := localai.Ask(ctx, s.US1, system, prompt, urls, 0)
 	log.Printf("stocks: UniSense-1 read %d tokens, wrote %d", in, out)
 	return a, in, out, err
 }

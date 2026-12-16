@@ -66,7 +66,7 @@ func TestAskAndUp(t *testing.T) {
 	if !Up(context.Background(), pc.URL) || Up(context.Background(), "http://127.0.0.1:1") || Up(context.Background(), "") {
 		t.Fatal("Up is wrong")
 	}
-	a, in, out, err := Ask(context.Background(), pc.URL, "sys", "q", []string{"data:image/png;base64,AA=="})
+	a, in, out, err := Ask(context.Background(), pc.URL, "sys", "q", []string{"data:image/png;base64,AA=="}, 0)
 	if err != nil || a != "hi" || in != 7 || out != 1 {
 		t.Fatalf("got %q %d %d %v", a, in, out, err)
 	}

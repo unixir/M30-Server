@@ -19,8 +19,9 @@ import (
 )
 
 type Service struct {
-	Upstream string // llama-server on the PC, e.g. http://192.168.0.100:8080; empty turns Home AI off
-	PC       string // the PC's name, shown on the page
+	Upstream string    // llama-server on the PC, e.g. http://192.168.0.100:8080; empty turns Home AI off
+	PC       string    // the PC's name, shown on the page
+	Improve  *Improver // nil = no Improve button
 }
 
 func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler) {
@@ -59,6 +60,10 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("GET /api/localai/v1/models", fwd)
 	mux.Handle("GET /api/localai/health", fwd)
 	mux.Handle("GET /api/localai/props", fwd) // read-only: tells the page if the model can see images
+	if s.Improve != nil {
+		mux.Handle("GET /api/localai/improve", admin(http.HandlerFunc(s.Improve.status)))
+		mux.Handle("POST /api/localai/improve", admin(s.Improve.start(s.Upstream)))
+	}
 	mux.Handle("GET /api/localai/info", admin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]string{"pc": s.PC})
 	})))
@@ -88,7 +93,8 @@ func Up(ctx context.Context, base string) bool {
 
 // Ask sends one question to UniSense-1 and returns its answer with the tokens it read and wrote.
 // imgs are data: URLs. It has no tools (no web search), so the prompt must hold everything it needs.
-func Ask(ctx context.Context, base, system, prompt string, imgs []string) (string, int, int, error) {
+// maxTokens caps the answer (0 = no cap).
+func Ask(ctx context.Context, base, system, prompt string, imgs []string, maxTokens int) (string, int, int, error) {
 	var content any = prompt
 	if len(imgs) > 0 {
 		parts := []map[string]any{{"type": "text", "text": prompt}}
@@ -97,13 +103,17 @@ func Ask(ctx context.Context, base, system, prompt string, imgs []string) (strin
 		}
 		content = parts
 	}
-	body, _ := json.Marshal(map[string]any{"messages": []map[string]any{{"role": "system", "content": system}, {"role": "user", "content": content}}})
-	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(base, "/")+"/v1/chat/completions", bytes.NewReader(body))
+	req := map[string]any{"messages": []map[string]any{{"role": "system", "content": system}, {"role": "user", "content": content}}}
+	if maxTokens > 0 {
+		req["max_tokens"] = maxTokens
+	}
+	body, _ := json.Marshal(req)
+	hr, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(base, "/")+"/v1/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return "", 0, 0, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	res, err := http.DefaultClient.Do(req)
+	hr.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(hr)
 	if err != nil {
 		return "", 0, 0, fmt.Errorf("us-1: %v", err)
 	}
