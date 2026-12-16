@@ -176,14 +176,50 @@ export function US1Badge({ h }: { h: US1 }) {
   return <span className="flex w-fit items-center gap-2 rounded-2xl bg-white/[0.06] px-3 py-2 text-sm text-zinc-300"><span className={cx('size-2 rounded-full', dot)} />{text}</span>
 }
 
-// Just enough markdown for chat answers: ``` blocks, `code` and **bold**. No HTML is ever injected.
+// Markdown for chat answers, as Claude's page shows it: ``` blocks, headings, lists, tables, dividers, `code`,
+// **bold** and *italic*. Built from React elements, so no HTML from the model is ever injected.
 export function Md({ text }: { text: string }) {
   return <>{text.split('```').map((part, i) => i % 2
     ? <pre key={i} className="my-2 overflow-x-auto rounded-xl bg-black/40 p-3 text-xs"><code>{part.replace(/^[\w+#.-]*\n/, '')}</code></pre>
-    : <span key={i} className="whitespace-pre-wrap">{inline(part)}</span>)}</>
+    : <Blocks key={i} text={part} />)}</>
+}
+const cells = (l: string) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim())
+function Blocks({ text }: { text: string }) {
+  const lines = text.split('\n'), out: ReactNode[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]
+    let m: RegExpMatchArray | null
+    if (!l.trim()) continue
+    if ((m = l.match(/^\s*(#{1,6})\s+(.*)$/))) {
+      out.push(<div key={i} className={cx('mb-1 mt-3 font-semibold text-zinc-100 first:mt-0', m[1].length <= 2 && 'text-base')}>{inline(m[2])}</div>)
+    } else if (/^\s*([-*_])\1{2,}\s*$/.test(l)) {
+      out.push(<hr key={i} className="my-3 border-white/10" />)
+    } else if (/^\s*\|.*\|\s*$/.test(l)) { // a table: consecutive | rows; the |---| row only marks the header
+      const rows: string[][] = []
+      for (; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i++) if (!/^[\s|:-]+$/.test(lines[i])) rows.push(cells(lines[i]))
+      i--
+      out.push(
+        <div key={i} className="my-2 overflow-x-auto"><table className="text-left text-xs">
+          <thead><tr>{rows[0]?.map((c, j) => <th key={j} className="border-b border-white/15 px-2 py-1 font-semibold">{inline(c)}</th>)}</tr></thead>
+          <tbody>{rows.slice(1).map((r, k) => <tr key={k}>{r.map((c, j) => <td key={j} className="border-b border-white/5 px-2 py-1 align-top">{inline(c)}</td>)}</tr>)}</tbody>
+        </table></div>)
+    } else if ((m = l.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/))) {
+      out.push(
+        <div key={i} className="my-0.5 flex gap-2" style={{ paddingLeft: `${Math.min(m[1].length, 8) * 0.5}rem` }}>
+          <span className="shrink-0 text-zinc-500">{/\d/.test(m[2]) ? m[2] : '•'}</span><span className="min-w-0">{inline(m[3])}</span>
+        </div>)
+    } else { // a paragraph: lines up to the next blank line or block
+      const para = [l] // always takes its first line, so an odd line (a lone "|") can never stall the loop
+      for (i++; i < lines.length && lines[i].trim() && !/^\s*(#{1,6}\s|[-*+]\s|\d+[.)]\s|\|)/.test(lines[i]) && !/^\s*([-*_])\1{2,}\s*$/.test(lines[i]); i++) para.push(lines[i])
+      i--
+      out.push(<p key={i} className="my-1.5 whitespace-pre-wrap first:mt-0">{inline(para.join('\n'))}</p>)
+    }
+  }
+  return <>{out}</>
 }
 function inline(s: string): ReactNode[] {
-  return s.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map((p, i) =>
+  return s.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\s][^*\n]*\*)/).map((p, i) =>
     p.length > 2 && p[0] === '`' ? <code key={i} className="rounded bg-white/10 px-1 text-[0.9em]">{p.slice(1, -1)}</code>
-      : p.length > 4 && p.startsWith('**') ? <strong key={i}>{p.slice(2, -2)}</strong> : p)
+      : p.length > 4 && p.startsWith('**') ? <strong key={i} className="font-semibold text-zinc-100">{p.slice(2, -2)}</strong>
+        : p.length > 2 && p[0] === '*' && p.at(-1) === '*' ? <em key={i}>{p.slice(1, -1)}</em> : p)
 }

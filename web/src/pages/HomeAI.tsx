@@ -1,8 +1,8 @@
-import { Bot, FileText, Paperclip, Plus, Send, Square, Trash2, X } from 'lucide-react'
+import { Bot, Check, FileText, Paperclip, Plus, Send, Square, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
-import { Button, Card, cx, Empty, IconButton, Md, PageHeader, Spinner, toast, US1Badge } from '../components/ui'
+import { Button, Card, cx, Empty, IconButton, Md, PageHeader, Progress, Spinner, toast, US1Badge } from '../components/ui'
 import { api, shrink, useApi, useUS1 } from '../lib/api'
 
 // Chat with the LLM on the owner's PC. The server relays /api/localai/* to llama-server over the home Wi-Fi;
@@ -10,8 +10,25 @@ import { api, shrink, useApi, useUS1 } from '../lib/api'
 // images are sent as pictures (only when the PC's model has its vision add-on).
 type Attach = { name: string; text?: string; url?: string } // text: file contents; url: image as a data: URL
 // A 'summary' message stands in for the n older messages that compaction replaced; it is always first.
-type Msg = { role: 'user' | 'assistant' | 'summary'; content: string; by?: 'pc' | 'mini'; attach?: Attach[]; think?: string; stats?: string; error?: string; n?: number }
+type Msg = { role: 'user' | 'assistant' | 'summary'; content: string; by?: 'pc' | 'mini'; attach?: Attach[]; think?: string; thinkS?: number; stats?: string; error?: string; n?: number }
 type Chat = { id: string; title: string; msgs: Msg[] }
+// What the model is doing right now, shown under the reply as it happens.
+type Step = { k: 'compact' | 'connect' | 'read' | 'think' | 'write' | 'done'; t0: number; t1?: number }
+type Live = { pct?: number; read?: number; words?: number; wrote?: number; tps?: number }
+type Prog = { steps: Step[]; live: Live }
+const secs = (s?: Step) => (s ? Math.max(1, Math.round(((s.t1 ?? Date.now()) - s.t0) / 1000)) : undefined)
+// One line kept under the answer, e.g. "Read 1,433 tokens in 14s · thought for 23s · wrote 350 tokens at 9.1 tokens/s · 52s in all".
+function summary(steps: Step[], live: Live) {
+  const by = (k: Step['k']) => steps.find((s) => s.k === k)
+  const parts = [
+    by('compact') && `compacted older messages in ${secs(by('compact'))}s`,
+    by('read') && `read ${live.read ? `${live.read.toLocaleString()} tokens` : 'your message'} in ${secs(by('read'))}s`,
+    by('think') && `thought for ${secs(by('think'))}s`,
+    live.wrote && `wrote ${live.wrote.toLocaleString()} tokens at ${live.tps?.toFixed(1)} tokens/s`,
+    steps.length && `${Math.max(1, Math.round((Date.now() - steps[0].t0) / 1000))}s in all`,
+  ].filter(Boolean).join(' · ')
+  return parts && parts[0].toUpperCase() + parts.slice(1)
+}
 
 const KEY = 'homeai.chats'
 const load = (): Chat[] => { try { return JSON.parse(localStorage.getItem(KEY) || '[]') } catch { return [] } }
@@ -95,6 +112,8 @@ export default function HomeAI() {
   const [vision, setVision] = useState(false)
   const [ctx, setCtx] = useState(8192) // the model's memory in tokens, from the PC's settings
   const [phase, setPhase] = useState<'waiting' | 'compacting'>('waiting')
+  const [prog, setProg] = useState<Prog | null>(null)
+  const [, setNow] = useState(0) // re-renders the step timers
   const [files, setFiles] = useState<Attach[]>([])
   const [reading, setReading] = useState(false)
   const stop = useRef<AbortController | null>(null)
@@ -105,6 +124,11 @@ export default function HomeAI() {
   useEffect(() => {
     try { localStorage.setItem(KEY, JSON.stringify(chats)) } catch { toast('Chats are too big to save in this browser: delete some old ones', 'err') }
   }, [chats])
+  useEffect(() => {
+    if (!busy) return
+    const t = setInterval(() => setNow(Date.now()), 500)
+    return () => clearInterval(t)
+  }, [busy])
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [chat?.msgs])
   useEffect(() => { localStorage.setItem('homeai.target', target) }, [target])
   useEffect(() => { // what's loaded: model file, vision add-on, memory size
@@ -143,7 +167,8 @@ export default function HomeAI() {
   const send = async () => {
     const text = q.trim()
     if ((!text && !files.length) || busy || reading) return
-    const id = chat?.id ?? crypto.randomUUID()
+    // Not crypto.randomUUID(): browsers only offer it over HTTPS, and M30 is reached over plain HTTP.
+    const id = chat?.id ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
     const mine: Msg = { role: 'user', content: text, attach: files.length ? files : undefined }
     let base = chat?.msgs ?? []
     const show = (msgs: Msg[]) => setChats((cs) => [{ id, title: chat?.title ?? (text || files[0].name).slice(0, 60), msgs: [...msgs, mine, { role: 'assistant', content: '', by: target }] }, ...cs.filter((c) => c.id !== id)])
@@ -151,15 +176,26 @@ export default function HomeAI() {
     setCur(id); setQ(''); setFiles([]); setBusy(true)
     const ac = new AbortController()
     stop.current = ac
+    // The steps shown live under the reply, as Claude's page does: each closes when the next starts.
+    let steps: Step[] = []
+    const live: Live = {}
+    const step = (k: Step['k']) => {
+      if (steps.at(-1)?.k === k) return
+      const now = Date.now()
+      steps = [...steps.map((s) => (s.t1 ? s : { ...s, t1: now })), { k, t0: now }]
+      setProg({ steps, live: { ...live } })
+    }
+    const tick = () => setProg({ steps, live: { ...live } })
     try {
       // Too full for this question and its answer: compact the older messages first.
       if ([...base, mine].reduce((n, m) => n + tokens(m), 0) + REPLY_ROOM > ctx && base.length > KEEP) {
-        setPhase('compacting')
+        step('compact')
         base = await compact(srv, base, ac.signal)
         show(base)
       }
-      setPhase('waiting')
-      const res = await ask(srv, { stream: true, messages: [...base, mine].map(wire) }, ac.signal)
+      step('connect')
+      const res = await ask(srv, { stream: true, return_progress: true, timings_per_token: true, messages: [...base, mine].map(wire) }, ac.signal)
+      step('read')
       const rd = res.body!.pipeThrough(new TextDecoderStream()).getReader()
       let buf = ''
       for (;;) {
@@ -173,17 +209,22 @@ export default function HomeAI() {
           const j = JSON.parse(l.slice(6))
           if (j.error) throw new Error(j.error.message ?? String(j.error))
           const d = j.choices?.[0]?.delta ?? {}
-          const t = j.timings
-          patch(id, (m) => ({
-            ...m, content: m.content + (d.content ?? ''), think: (m.think ?? '') + (d.reasoning_content ?? ''),
-            stats: t?.predicted_n ? `${t.predicted_per_second.toFixed(1)} tokens/s · ${t.predicted_n} tokens` : m.stats,
-          }))
+          const t = j.timings, p = j.prompt_progress
+          if (p) { live.pct = p.total > p.cache ? Math.round(((p.processed - p.cache) / (p.total - p.cache)) * 100) : 100 }
+          if (t?.prompt_n) live.read = t.prompt_n
+          if (t?.predicted_n) { live.wrote = t.predicted_n; live.tps = t.predicted_per_second }
+          if (d.reasoning_content) { live.words = (live.words ?? 0) + (d.reasoning_content.match(/\S+/g)?.length ?? 0); step('think') }
+          if (d.content) step('write')
+          if (p || t) tick()
+          if (d.content || d.reasoning_content) patch(id, (m) => ({ ...m, content: m.content + (d.content ?? ''), think: (m.think ?? '') + (d.reasoning_content ?? '') }))
         }
       }
+      step('done')
+      patch(id, (m) => ({ ...m, stats: summary(steps, live), thinkS: secs(steps.find((s) => s.k === 'think')) }))
     } catch (e) {
-      if (!ac.signal.aborted) patch(id, (m) => ({ ...m, error: (e as Error).message }))
+      if (!ac.signal.aborted) patch(id, (m) => ({ ...m, error: (e as Error).message || 'Something went wrong', stats: summary(steps, live) }))
     } finally {
-      setBusy(false); setPhase('waiting'); stop.current = null
+      setBusy(false); setProg(null); stop.current = null
     }
   }
 
@@ -255,8 +296,15 @@ export default function HomeAI() {
             ) : (
               <div key={i} className="text-sm leading-relaxed text-zinc-200">
                 <div className="mb-1 flex items-center gap-1.5 text-xs text-zinc-500"><Bot className="size-3.5" />{m.by === 'mini' ? 'US-1 Mini · on this phone' : `UniSense-1 · on ${pc}`}</div>
-                {m.think && <details className="mb-2 text-xs text-zinc-500"><summary className="cursor-pointer">Thinking</summary><div className="mt-1 whitespace-pre-wrap">{m.think}</div></details>}
-                {m.content ? <Md text={m.content} /> : !m.error && busy && i === chat.msgs.length - 1 && <span className="flex items-center gap-2 text-zinc-400"><Spinner className="size-4" />{phase === 'compacting' ? 'Chat is full: compacting older messages first…' : m.think ? 'Thinking…' : target === 'mini' ? 'Waiting for the phone…' : 'Waiting for your PC…'}</span>}
+                {m.think && (() => {
+                  const thinking = busy && i === chat.msgs.length - 1 && prog?.steps.at(-1)?.k === 'think'
+                  return <details open={thinking || undefined} className="mb-2 rounded-xl border border-white/10 px-3 py-1.5 text-xs text-zinc-500">
+                    <summary className="cursor-pointer select-none">{m.thinkS ? `Thought for ${m.thinkS}s` : thinking ? 'Thinking…' : 'Thinking'}</summary>
+                    <div className="mt-1 max-h-60 overflow-y-auto whitespace-pre-wrap">{m.think}</div>
+                  </details>
+                })()}
+                {busy && i === chat.msgs.length - 1 && prog && <Trail prog={prog} where={m.by === 'mini' ? 'this phone' : pc} />}
+                {m.content && <Md text={m.content} />}
                 {m.error && <p className="mt-1 text-rose-300">{m.error}</p>}
                 {m.stats && <div className="mt-1 text-xs text-zinc-500">{m.stats}</div>}
               </div>
@@ -308,3 +356,30 @@ function Chips({ list, onRemove }: { list: Attach[]; onRemove?: (i: number) => v
   ))}</>
 }
 
+
+// The live list of steps under a reply: done ones ticked with their time, the current one spinning.
+function Trail({ prog: { steps, live }, where }: { prog: Prog; where: string }) {
+  const label = (k: Step['k'], on: boolean) => ({
+    compact: on ? 'Chat is full: compacting older messages…' : 'Compacted older messages',
+    connect: on ? `Connecting to ${where}…` : `Connected to ${where}`,
+    read: on ? `Reading your message${live.pct !== undefined ? ` · ${live.pct}%` : '…'}` : `Read your message${live.read ? ` (${live.read.toLocaleString()} tokens)` : ''}`,
+    think: on ? `Thinking${live.words ? ` · ${live.words.toLocaleString()} words so far` : '…'}` : 'Thought it through',
+    write: on ? `Writing the answer${live.tps ? ` · ${live.tps.toFixed(1)} tokens/s` : '…'}` : 'Wrote the answer',
+    done: 'Done',
+  })[k]
+  return (
+    <ul className="mb-2 space-y-1 text-xs" aria-live="polite">
+      {steps.filter((s) => s.k !== 'done').map((s) => {
+        const on = !s.t1
+        return (
+          <li key={s.k} className={cx('flex items-center gap-2', on ? 'text-zinc-300' : 'text-zinc-500')}>
+            {on ? <Spinner className="size-3.5 text-violet-300" /> : <Check className="size-3.5 text-emerald-400" />}
+            <span>{label(s.k, on)}</span>
+            <span className="tabular-nums text-zinc-600">{secs(s)}s</span>
+            {on && s.k === 'read' && live.pct !== undefined && <Progress value={live.pct} className="w-24" />}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
