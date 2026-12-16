@@ -115,7 +115,7 @@ func main() {
 	if jhDir != "" { // the job hunter daemon keeps its examples and reads its instructions in its own folder
 		imp.Samples["jobs"], imp.JobsGuide = filepath.Join(jhDir, "us1-samples.json"), filepath.Join(jhDir, "us1-guide.txt")
 	}
-	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Improve: imp}).Routes(mux, au.Require)
+	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Improve: imp}).Routes(mux, au.Require)
 	si.Routes(mux, noGuest)
 	mux.Handle("/dav/", davHandler(data, movies, au, acc, ph))
 	// Runs a query: with one DB connection, a stuck connection freezes logins while static pages still load.

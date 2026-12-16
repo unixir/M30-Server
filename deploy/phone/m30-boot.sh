@@ -30,4 +30,5 @@ mnt -o bind /data/srv $D/srv
 # Android's resolver isn't visible to glibc; give Debian real DNS.
 printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > $D/etc/resolv.conf
 
+[ -f /data/adb/m30-mini.sh ] && sh /data/adb/m30-mini.sh >/dev/null 2>&1 &  # US-1 Mini; first, as m30cloud needs its key
 chroot $D /bin/bash -c '/usr/local/bin/m30-start' >> /data/srv/boot.log 2>&1 &

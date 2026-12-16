@@ -15,13 +15,18 @@ win() { cygpath -m "$1" 2>/dev/null || echo "$1"; }   # adb.exe wants Windows pa
 adb push "$(win "$OUT/m30cloud")" /data/local/tmp/m30cloud
 adb push "$(win deploy/phone/m30-start)" /data/local/tmp/m30-start
 adb push "$(win deploy/phone/m30-boot.sh)" /data/local/tmp/m30-boot.sh
+adb push "$(win deploy/phone/m30-mini.sh)" /data/local/tmp/m30-mini.sh
 # Stop first: the running binary can't be overwritten ("Text file busy"). The supervisor is killed with it.
 adb shell 'su -c "
   pkill -x m30-start; pkill -x m30cloud; sleep 3
   B=/data/debian/usr/local/bin
   cp /data/local/tmp/m30cloud \$B/m30cloud && cp /data/local/tmp/m30-start \$B/m30-start && chmod 755 \$B/m30cloud \$B/m30-start
   cp /data/local/tmp/m30-boot.sh /data/adb/service.d/m30-boot.sh && chmod 755 /data/adb/service.d/m30-boot.sh
-  rm /data/local/tmp/m30cloud /data/local/tmp/m30-start /data/local/tmp/m30-boot.sh
+  # US-1 Mini: restart its loop, and the model only when the launcher changed (reloading takes a while)
+  cmp -s /data/local/tmp/m30-mini.sh /data/adb/m30-mini.sh || { kill \$(cat /data/srv/models/mini.pid 2>/dev/null) 2>/dev/null; pkill -x llama-server; }
+  cp /data/local/tmp/m30-mini.sh /data/adb/m30-mini.sh && chmod 755 /data/adb/m30-mini.sh && mkdir -p /data/srv/models
+  kill -0 \$(cat /data/srv/models/mini.pid 2>/dev/null) 2>/dev/null || { sh /data/adb/m30-mini.sh >/dev/null 2>&1 & }
+  rm /data/local/tmp/m30cloud /data/local/tmp/m30-start /data/local/tmp/m30-boot.sh /data/local/tmp/m30-mini.sh
   chroot /data/debian /bin/bash -c /usr/local/bin/m30-start >> /data/srv/boot.log 2>&1 &"'
 rm -rf "$OUT"
 sleep 12

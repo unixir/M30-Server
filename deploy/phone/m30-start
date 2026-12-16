@@ -12,6 +12,7 @@ export M30_JOBHUNTER_DIR=/srv/jobhunter  # the admin panel edits the job hunter'
 # lets only this phone in. shortcut: fixed DHCP addresses (PC .100, phone .101); if the router hands out new ones,
 # update this and the PC's firewall rule, or reserve both in the router.
 export M30_LOCALAI_URL=http://192.168.0.100:8080 M30_LOCALAI_PC=unixir-pc
+export M30_LOCALAI_MINI_URL=http://127.0.0.1:8081  # US-1 Mini on this phone (m30-mini.sh, Android side)
 while true; do
   pgrep -x sshd >/dev/null || /usr/sbin/sshd
   # Userspace networking: Android has no /dev/net/tun, and inbound tailnet traffic still reaches localhost.
@@ -26,7 +27,8 @@ while true; do
       [ -n "$M30_FTP_PUBLIC_IP" ] && break; sleep 5
     done
     # HOME/TMPDIR for the Claude CLI the stock analyst runs (Android leaks a TMPDIR that does not exist in the chroot)
-    HOME=/root TMPDIR=/tmp M30_FTP_PUBLIC_IP=$M30_FTP_PUBLIC_IP /usr/local/bin/m30cloud >> /srv/m30cloud.log 2>&1 &
+    M30_LOCALAI_MINI_KEY=$(cat /srv/models/mini.key 2>/dev/null) \
+      HOME=/root TMPDIR=/tmp M30_FTP_PUBLIC_IP=$M30_FTP_PUBLIC_IP /usr/local/bin/m30cloud >> /srv/m30cloud.log 2>&1 &
   fi
   # Watchdog: m30cloud can be alive but stuck (a DB deadlock froze every login on 2026-12-12). /healthz runs a
   # query; 3 failures in a row (about 90 s) -> kill it, and the check above starts a fresh one next round.

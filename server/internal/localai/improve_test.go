@@ -63,7 +63,10 @@ func TestImproveStopsWhenPCGoesOff(t *testing.T) {
 	dir := t.TempDir()
 	AddSample(filepath.Join(dir, "s.json"), Sample{System: "s", Prompt: "p", Answer: "a"})
 	m := &Improver{Dir: dir, Samples: map[string]string{"stocks": filepath.Join(dir, "s.json")},
-		Claude: func(context.Context, string, string) (string, int, int, error) { t.Fatal("Claude called"); return "", 0, 0, nil }}
+		Claude: func(context.Context, string, string) (string, int, int, error) {
+			t.Fatal("Claude called")
+			return "", 0, 0, nil
+		}}
 	m.run("http://127.0.0.1:1")
 	if h := m.history(); len(h) != 1 || h[0].Kept || !strings.Contains(h[0].Error, "stopped answering") {
 		t.Fatalf("history %+v", h)

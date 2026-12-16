@@ -10,7 +10,7 @@ import { api, shrink, useApi, useUS1 } from '../lib/api'
 // images are sent as pictures (only when the PC's model has its vision add-on).
 type Attach = { name: string; text?: string; url?: string } // text: file contents; url: image as a data: URL
 // A 'summary' message stands in for the n older messages that compaction replaced; it is always first.
-type Msg = { role: 'user' | 'assistant' | 'summary'; content: string; attach?: Attach[]; think?: string; stats?: string; error?: string; n?: number }
+type Msg = { role: 'user' | 'assistant' | 'summary'; content: string; by?: 'pc' | 'mini'; attach?: Attach[]; think?: string; stats?: string; error?: string; n?: number }
 type Chat = { id: string; title: string; msgs: Msg[] }
 
 const KEY = 'homeai.chats'
@@ -20,7 +20,6 @@ const IMG_TOKENS = 700 // about what one 768 px image costs
 const REPLY_ROOM = 1500 // tokens kept free for the answer
 const KEEP = 2 // compaction keeps the last question and answer word for word
 const COMPACT_PROMPT = 'Summarize our conversation so far for your own memory: key facts, decisions, names, numbers, what each attached file or image contained, and any open questions. At most 250 words. Reply with the summary only.'
-const API = '/api/localai/v1/chat/completions'
 const IMG_PX = 768 // smaller than Claude's 1568: the PC reads image tokens slowly
 const ACCEPT = '.txt,.md,.csv,.tsv,.json,.log,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,.go,.java,.kt,.c,.h,.cpp,.cs,.rs,.sh,.ps1,.sql,.yaml,.yml,.ini,.toml,.pdf,text/*,application/pdf'
 
@@ -40,7 +39,7 @@ async function pdfText(f: File) {
 
 async function readFile(f: File, vision: boolean): Promise<Attach> {
   if (f.type.startsWith('image/')) {
-    if (!vision) throw new Error(`${f.name}: the model on your PC can't read images yet`)
+    if (!vision) throw new Error(`${f.name}: this model can't read images yet`)
     return { name: f.name, url: (await shrink(f, IMG_PX)).url }
   }
   if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) return { name: f.name, text: await pdfText(f) }
@@ -54,8 +53,8 @@ async function readFile(f: File, vision: boolean): Promise<Attach> {
 const tokens = (m: Msg) => Math.ceil((m.content.length + (m.attach ?? []).reduce((n, a) => n + (a.text?.length ?? 0) + 40, 0)) / CHARS_PER_TOKEN)
   + (m.attach ?? []).filter((a) => a.url).length * IMG_TOKENS + 8
 
-async function ask(body: object, signal: AbortSignal) {
-  const res = await fetch(API, { method: 'POST', credentials: 'same-origin', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+async function ask(srv: string, body: object, signal: AbortSignal) {
+  const res = await fetch(`${srv}/v1/chat/completions`, { method: 'POST', credentials: 'same-origin', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   if (res.status === 401) window.dispatchEvent(new Event('m30:unauthorized'))
   if (!res.ok || !res.body) throw new Error(await res.json().then((j) => j.error?.message ?? j.error).catch(() => res.statusText))
   return res
@@ -63,10 +62,10 @@ async function ask(body: object, signal: AbortSignal) {
 
 // Replaces all but the last KEEP messages with a summary the model writes. The older messages are the same
 // prefix the PC already has cached from the last answer, so only the short instruction is new work for it.
-async function compact(msgs: Msg[], signal: AbortSignal): Promise<Msg[]> {
+async function compact(srv: string, msgs: Msg[], signal: AbortSignal): Promise<Msg[]> {
   if (msgs.length <= KEEP) return msgs
   const old = msgs.slice(0, -KEEP)
-  const j = await (await ask({ max_tokens: 500, messages: [...old.map(wire), { role: 'user', content: COMPACT_PROMPT }] }, signal)).json()
+  const j = await (await ask(srv, { max_tokens: 500, messages: [...old.map(wire), { role: 'user', content: COMPACT_PROMPT }] }, signal)).json()
   const summary = (j.choices?.[0]?.message?.content ?? '').trim()
   if (!summary) throw new Error('The model returned an empty summary')
   return [{ role: 'summary', content: summary, n: old.reduce((k, m) => k + (m.role === 'summary' ? m.n ?? 0 : 1), 0) }, ...msgs.slice(-KEEP)]
@@ -87,7 +86,11 @@ export default function HomeAI() {
   const [cur, setCur] = useState<string | null>(() => load()[0]?.id ?? null)
   const [q, setQ] = useState('')
   const [busy, setBusy] = useState(false)
-  const health = useUS1(user.admin)
+  // Which model answers: US-1 on the PC, or US-1 Mini on this phone (small and weaker, but always on).
+  const [target, setTarget] = useState<'pc' | 'mini'>(() => (localStorage.getItem('homeai.target') === 'mini' ? 'mini' : 'pc'))
+  const srv = target === 'mini' ? '/api/localai/mini' : '/api/localai'
+  const health = useUS1(user.admin, srv)
+  const mini = useUS1(user.admin, '/api/localai/mini')
   const [model, setModel] = useState('')
   const [vision, setVision] = useState(false)
   const [ctx, setCtx] = useState(8192) // the model's memory in tokens, from the PC's settings
@@ -103,14 +106,15 @@ export default function HomeAI() {
     try { localStorage.setItem(KEY, JSON.stringify(chats)) } catch { toast('Chats are too big to save in this browser: delete some old ones', 'err') }
   }, [chats])
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [chat?.msgs])
-  useEffect(() => { // what's loaded on the PC: model file, vision add-on, memory size
+  useEffect(() => { localStorage.setItem('homeai.target', target) }, [target])
+  useEffect(() => { // what's loaded: model file, vision add-on, memory size
     if (health !== 'ok') return
-    api<{ data: { id: string }[] }>('/api/localai/v1/models').then((m) => setModel((m.data[0]?.id ?? '').split(/[\\/]/).pop()!.replace(/\.gguf$/, '').replace(/-\d+-of-\d+$/, ''))).catch(() => {})
-    api<{ modalities?: { vision?: boolean }; default_generation_settings?: { n_ctx?: number } }>('/api/localai/props').then((p) => {
+    api<{ data: { id: string }[] }>(`${srv}/v1/models`).then((m) => setModel((m.data[0]?.id ?? '').split(/[\\/]/).pop()!.replace(/\.gguf$/, '').replace(/-\d+-of-\d+$/, ''))).catch(() => {})
+    api<{ modalities?: { vision?: boolean }; default_generation_settings?: { n_ctx?: number } }>(`${srv}/props`).then((p) => {
       setVision(!!p.modalities?.vision)
       if (p.default_generation_settings?.n_ctx) setCtx(p.default_generation_settings.n_ctx)
     }).catch(() => {})
-  }, [health])
+  }, [health, srv])
 
   if (!user.admin) return <Navigate to="/" replace />
 
@@ -142,7 +146,7 @@ export default function HomeAI() {
     const id = chat?.id ?? crypto.randomUUID()
     const mine: Msg = { role: 'user', content: text, attach: files.length ? files : undefined }
     let base = chat?.msgs ?? []
-    const show = (msgs: Msg[]) => setChats((cs) => [{ id, title: chat?.title ?? (text || files[0].name).slice(0, 60), msgs: [...msgs, mine, { role: 'assistant', content: '' }] }, ...cs.filter((c) => c.id !== id)])
+    const show = (msgs: Msg[]) => setChats((cs) => [{ id, title: chat?.title ?? (text || files[0].name).slice(0, 60), msgs: [...msgs, mine, { role: 'assistant', content: '', by: target }] }, ...cs.filter((c) => c.id !== id)])
     show(base)
     setCur(id); setQ(''); setFiles([]); setBusy(true)
     const ac = new AbortController()
@@ -151,11 +155,11 @@ export default function HomeAI() {
       // Too full for this question and its answer: compact the older messages first.
       if ([...base, mine].reduce((n, m) => n + tokens(m), 0) + REPLY_ROOM > ctx && base.length > KEEP) {
         setPhase('compacting')
-        base = await compact(base, ac.signal)
+        base = await compact(srv, base, ac.signal)
         show(base)
       }
       setPhase('waiting')
-      const res = await ask({ stream: true, messages: [...base, mine].map(wire) }, ac.signal)
+      const res = await ask(srv, { stream: true, messages: [...base, mine].map(wire) }, ac.signal)
       const rd = res.body!.pipeThrough(new TextDecoderStream()).getReader()
       let buf = ''
       for (;;) {
@@ -189,7 +193,7 @@ export default function HomeAI() {
     stop.current = ac
     setBusy(true); setPhase('compacting')
     try {
-      const msgs = await compact(chat.msgs, ac.signal)
+      const msgs = await compact(srv, chat.msgs, ac.signal)
       setChats((cs) => cs.map((c) => (c.id === chat.id ? { ...c, msgs } : c)))
     } catch (e) {
       if (!ac.signal.aborted) toast(`Couldn't compact: ${(e as Error).message}`, 'err')
@@ -202,7 +206,14 @@ export default function HomeAI() {
   const pc = info?.pc ?? 'your PC'
   return (
     <div>
-      <PageHeader title="UniSense-1" subtitle={<>Your own local AI, US-1{model && <> ({model})</>}, runs on <b className="text-zinc-200">{pc}</b>, relayed by this M30 over your home Wi-Fi. Nothing goes to the cloud.</>}>
+      <PageHeader title="UniSense-1" subtitle={target === 'mini'
+        ? <>US-1 Mini{model && <> ({model})</>} runs on this phone itself: always on, but small, so expect simpler answers. Nothing goes to the cloud.</>
+        : <>Your own local AI, US-1{model && <> ({model})</>}, runs on <b className="text-zinc-200">{pc}</b>, relayed by this M30 over your home Wi-Fi. Nothing goes to the cloud.</>}>
+        <select value={target} onChange={(e) => setTarget(e.target.value as 'pc' | 'mini')} aria-label="Model" disabled={busy}
+          className="h-10 rounded-2xl border border-white/10 bg-zinc-900 px-3 text-sm text-zinc-100">
+          <option value="pc">US-1 (your PC)</option>
+          <option value="mini" disabled={mini === 'none'}>US-1 Mini (this phone){mini === 'none' ? ': not installed' : ''}</option>
+        </select>
         <US1Badge h={health} />
         <Button icon={<Plus className="size-4" />} onClick={() => setCur(null)}>New chat</Button>
       </PageHeader>
@@ -243,9 +254,9 @@ export default function HomeAI() {
               </div>
             ) : (
               <div key={i} className="text-sm leading-relaxed text-zinc-200">
-                <div className="mb-1 flex items-center gap-1.5 text-xs text-zinc-500"><Bot className="size-3.5" />UniSense-1 · on {pc}</div>
+                <div className="mb-1 flex items-center gap-1.5 text-xs text-zinc-500"><Bot className="size-3.5" />{m.by === 'mini' ? 'US-1 Mini · on this phone' : `UniSense-1 · on ${pc}`}</div>
                 {m.think && <details className="mb-2 text-xs text-zinc-500"><summary className="cursor-pointer">Thinking</summary><div className="mt-1 whitespace-pre-wrap">{m.think}</div></details>}
-                {m.content ? <Md text={m.content} /> : !m.error && busy && i === chat.msgs.length - 1 && <span className="flex items-center gap-2 text-zinc-400"><Spinner className="size-4" />{phase === 'compacting' ? 'Chat is full: compacting older messages first…' : m.think ? 'Thinking…' : 'Waiting for your PC…'}</span>}
+                {m.content ? <Md text={m.content} /> : !m.error && busy && i === chat.msgs.length - 1 && <span className="flex items-center gap-2 text-zinc-400"><Spinner className="size-4" />{phase === 'compacting' ? 'Chat is full: compacting older messages first…' : m.think ? 'Thinking…' : target === 'mini' ? 'Waiting for the phone…' : 'Waiting for your PC…'}</span>}
                 {m.error && <p className="mt-1 text-rose-300">{m.error}</p>}
                 {m.stats && <div className="mt-1 text-xs text-zinc-500">{m.stats}</div>}
               </div>

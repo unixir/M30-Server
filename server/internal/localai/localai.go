@@ -1,5 +1,5 @@
-// Package localai relays the Home AI chat page to the LLM server on the owner's PC (llama.cpp's
-// llama-server) over the home Wi-Fi. The phone runs no model itself; it only forwards, behind the app's login.
+// Package localai relays the UniSense-1 chat page to llama.cpp's llama-server: US-1 on the owner's PC (over the
+// home Wi-Fi) and US-1 Mini on this phone (loopback). It only forwards, behind the app's admin login.
 package localai
 
 import (
@@ -21,16 +21,17 @@ import (
 type Service struct {
 	Upstream string    // llama-server on the PC, e.g. http://192.168.0.100:8080; empty turns Home AI off
 	PC       string    // the PC's name, shown on the page
+	Mini     string    // US-1 Mini: a small llama-server on this phone (loopback only); empty = none
+	MiniKey  string    // its API key: Tailscale hands tailnet traffic to the phone's localhost too
 	Improve  *Improver // nil = no Improve button
 }
 
-func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler) {
-	if s.Upstream == "" {
-		return
-	}
-	up, err := url.Parse(s.Upstream)
+// relay forwards only the endpoints the page needs under prefix; llama-server's admin endpoints (slots,
+// props writes) stay unreachable.
+func relay(mux *http.ServeMux, admin func(http.Handler) http.Handler, prefix, upstream, key, offline string) {
+	up, err := url.Parse(upstream)
 	if err != nil {
-		log.Printf("localai: bad upstream %q: %v", s.Upstream, err)
+		log.Printf("localai: bad upstream %q: %v", upstream, err)
 		return
 	}
 	rp := httputil.NewSingleHostReverseProxy(up)
@@ -38,12 +39,26 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	dir := rp.Director
 	rp.Director = func(r *http.Request) {
 		dir(r)
-		r.Header.Del("Cookie") // the PC never sees the app's session
+		r.Header.Del("Cookie") // the model server never sees the app's session
 		r.Header.Del("Authorization")
+		if key != "" {
+			r.Header.Set("Authorization", "Bearer "+key)
+		}
 	}
 	rp.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
 		log.Printf("localai: %v", err)
-		httpx.Error(w, http.StatusBadGateway, "Your PC's LLM server isn't reachable. Is the PC on and Home AI started?")
+		httpx.Error(w, http.StatusBadGateway, offline)
+	}
+	fwd := admin(http.StripPrefix(prefix, rp))
+	mux.Handle("POST "+prefix+"/v1/chat/completions", fwd)
+	mux.Handle("GET "+prefix+"/v1/models", fwd)
+	mux.Handle("GET "+prefix+"/health", fwd)
+	mux.Handle("GET "+prefix+"/props", fwd) // read-only: tells the page if the model can see images
+}
+
+func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler) {
+	if s.Upstream == "" {
+		return
 	}
 	admin := func(h http.Handler) http.Handler {
 		return req(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,12 +69,10 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 			h.ServeHTTP(w, r)
 		}))
 	}
-	// Only the endpoints the page needs; llama-server's admin endpoints (slots, props writes) stay unreachable.
-	fwd := admin(http.StripPrefix("/api/localai", rp))
-	mux.Handle("POST /api/localai/v1/chat/completions", fwd)
-	mux.Handle("GET /api/localai/v1/models", fwd)
-	mux.Handle("GET /api/localai/health", fwd)
-	mux.Handle("GET /api/localai/props", fwd) // read-only: tells the page if the model can see images
+	relay(mux, admin, "/api/localai", s.Upstream, "", "Your PC's LLM server isn't reachable. Is the PC on and UniSense-1 started?")
+	if s.Mini != "" {
+		relay(mux, admin, "/api/localai/mini", s.Mini, s.MiniKey, "US-1 Mini isn't running on this phone right now")
+	}
 	if s.Improve != nil {
 		mux.Handle("GET /api/localai/improve", admin(http.HandlerFunc(s.Improve.status)))
 		mux.Handle("POST /api/localai/improve", admin(s.Improve.start(s.Upstream)))

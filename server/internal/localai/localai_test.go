@@ -18,6 +18,11 @@ func TestRelay(t *testing.T) {
 		w.Write([]byte(`{"ok":true}`))
 	}))
 	defer pc.Close()
+	var miniPath, miniAuth string
+	mini := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		miniPath, miniAuth = r.URL.Path, r.Header.Get("Authorization")
+	}))
+	defer mini.Close()
 
 	admin := true
 	req := func(h http.Handler) http.Handler {
@@ -26,7 +31,7 @@ func TestRelay(t *testing.T) {
 		})
 	}
 	mux := http.NewServeMux()
-	(&Service{Upstream: pc.URL, PC: "pc"}).Routes(mux, req)
+	(&Service{Upstream: pc.URL, PC: "pc", Mini: mini.URL, MiniKey: "k1"}).Routes(mux, req)
 
 	do := func(method, path string) int {
 		r := httptest.NewRequest(method, path, strings.NewReader(`{}`))
@@ -43,6 +48,10 @@ func TestRelay(t *testing.T) {
 	}
 	if c := do("POST", "/api/localai/props"); c != 405 {
 		t.Fatalf("changing the PC's settings must not be relayed, got %d", c)
+	}
+	gotPath = ""
+	if c := do("GET", "/api/localai/mini/health"); c != 200 || miniPath != "/health" || miniAuth != "Bearer k1" || gotPath != "" {
+		t.Fatalf("mini: code %d, mini path %q, pc path %q", c, miniPath, gotPath)
 	}
 	if c := do("POST", "/api/localai/slots"); c != 404 {
 		t.Fatalf("unlisted endpoint must not be relayed, got %d", c)
