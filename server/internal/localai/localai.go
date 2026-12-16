@@ -24,6 +24,7 @@ type Service struct {
 	Mini     string    // US-1 Mini: a small llama-server on this phone (loopback only); empty = none
 	MiniKey  string    // its API key: Tailscale hands tailnet traffic to the phone's localhost too
 	Improve  *Improver // nil = no Improve button
+	Chats    *Chats    // nil = chats stay in each browser
 }
 
 // relay forwards only the endpoints the page needs under prefix; llama-server's admin endpoints (slots,
@@ -72,6 +73,9 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	relay(mux, admin, "/api/localai", s.Upstream, "", "Your PC's LLM server isn't reachable. Is the PC on and UniSense-1 started?")
 	if s.Mini != "" {
 		relay(mux, admin, "/api/localai/mini", s.Mini, s.MiniKey, "US-1 Mini isn't running on this phone right now")
+	}
+	if s.Chats != nil {
+		s.Chats.routes(mux, admin)
 	}
 	if s.Improve != nil {
 		mux.Handle("GET /api/localai/improve", admin(http.HandlerFunc(s.Improve.status)))

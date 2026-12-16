@@ -6,12 +6,13 @@ import { Button, Card, cx, Empty, IconButton, Md, Modal, PageHeader, Progress, S
 import { api, shrink, useApi, useUS1 } from '../lib/api'
 
 // Chat with the LLM on the owner's PC. The server relays /api/localai/* to llama-server over the home Wi-Fi;
-// chats are kept in this browser only. Attached files are read here: text and PDFs become text in the message,
+// chats are kept on the M30, so every device sees them. Attached files are read here: text and PDFs become text in the message,
 // images are sent as pictures (only when the PC's model has its vision add-on).
 type Attach = { name: string; text?: string; url?: string } // text: file contents; url: image as a data: URL
 // A 'summary' message stands in for the n older messages that compaction replaced; it is always first.
 type Msg = { role: 'user' | 'assistant' | 'summary'; content: string; by?: 'pc' | 'mini'; attach?: Attach[]; think?: string; thinkS?: number; stats?: string; error?: string; n?: number }
-type Chat = { id: string; title: string; msgs: Msg[] }
+type Chat = { id: string; title: string; at?: string; msgs?: Msg[] } // msgs: undefined until the chat is opened
+type ChatMeta = { id: string; title: string; at: string }
 // What the model is doing right now, shown under the reply as it happens.
 type Step = { k: 'compact' | 'connect' | 'read' | 'think' | 'write' | 'done'; t0: number; t1?: number }
 type Live = { pct?: number; read?: number; words?: number; wrote?: number; tps?: number }
@@ -101,8 +102,8 @@ function wire(m: Msg) {
 
 export default function HomeAI() {
   const { user } = useUser()
-  const [chats, setChats] = useState<Chat[]>(load)
-  const [cur, setCur] = useState<string | null>(() => load()[0]?.id ?? null)
+  const [chats, setChats] = useState<Chat[]>([])
+  const [cur, setCur] = useState<string | null>(null)
   const [q, setQ] = useState('')
   const [busy, setBusy] = useState(false)
   // Which model answers: US-1 on the PC, or US-1 Mini on this phone (small and weaker, but always on).
@@ -125,9 +126,65 @@ export default function HomeAI() {
   const { data: info } = useApi<{ pc: string }>(user.admin ? '/api/localai/info' : null)
   const chat = chats.find((c) => c.id === cur)
 
+  // Chats live on the M30, so every device sees the same ones. The list (titles and when each changed) is
+  // refreshed on load, when the page comes back into view and every 30 s; a chat's messages load when it's opened,
+  // and again when another device changed it. Changes made here are saved once a reply is finished.
+  const dirty = useRef(new Set<string>()) // chats changed here and not saved yet
+  const busyRef = useRef(false)
+  busyRef.current = busy
+  const first = useRef(true)
   useEffect(() => {
-    try { localStorage.setItem(KEY, JSON.stringify(chats)) } catch { toast('Chats are too big to save in this browser: delete some old ones', 'err') }
-  }, [chats])
+    if (!user.admin) return
+    const sync = async () => {
+      let list: ChatMeta[]
+      try { list = await api<ChatMeta[]>('/api/localai/chats') } catch { return }
+      if (first.current) { // once: move the chats this browser kept before syncing up to the M30
+        first.current = false
+        const old = load().filter((c) => c.msgs?.length && !list.some((m) => m.id === c.id))
+        const left: Chat[] = []
+        for (const c of old) {
+          try { list.push(await api<ChatMeta>(`/api/localai/chats/${c.id}`, { method: 'PUT', body: { id: c.id, title: c.title, msgs: c.msgs } })) } catch { left.push(c) }
+        }
+        if (left.length) { localStorage.setItem(KEY, JSON.stringify(left)); toast(`${left.length} old chat(s) couldn't be moved to the M30 and stay in this browser only`, 'err') } else localStorage.removeItem(KEY)
+        list.sort((a, b) => b.at.localeCompare(a.at))
+        setCur((c) => c ?? list[0]?.id ?? null)
+      }
+      setChats((cs) => {
+        const keep = (c: Chat) => dirty.current.has(c.id) || (busyRef.current && c.id === cur)
+        const next: Chat[] = cs.filter((c) => keep(c) && !list.some((m) => m.id === c.id)) // new here, not saved yet
+        for (const m of list) {
+          const old = cs.find((c) => c.id === m.id)
+          next.push(old && (old.at === m.at || keep(old)) ? old : { ...m, msgs: undefined })
+        }
+        return next
+      })
+    }
+    sync()
+    const t = setInterval(sync, 30000)
+    const back = () => { if (document.visibilityState === 'visible') sync() }
+    document.addEventListener('visibilitychange', back)
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', back) }
+  }, [user.admin, cur])
+  useEffect(() => { // open a chat: load its messages
+    if (!cur || !chat || chat.msgs) return
+    api<Chat>(`/api/localai/chats/${cur}`)
+      .then((full) => setChats((cs) => cs.map((c) => (c.id === cur ? { ...c, msgs: full.msgs, title: full.title } : c))))
+      .catch((e) => { toast((e as Error).message, 'err'); setChats((cs) => cs.filter((c) => c.id !== cur)); setCur(null) })
+  }, [cur, chat])
+  useEffect(() => { // save what changed here, once no reply is streaming
+    if (busy || !dirty.current.size) return
+    const ids = [...dirty.current]
+    dirty.current.clear()
+    for (const id of ids) {
+      const c = chats.find((x) => x.id === id)
+      if (!c?.msgs) continue
+      save(c).catch((e) => { dirty.current.add(id); toast(`Couldn't save the chat: ${(e as Error).message}`, 'err') })
+    }
+  }, [busy, chats])
+  const save = async (c: Chat) => {
+    const m = await api<ChatMeta>(`/api/localai/chats/${c.id}`, { method: 'PUT', body: { id: c.id, title: c.title, msgs: c.msgs } })
+    setChats((cs) => cs.map((x) => (x.id === c.id ? { ...x, at: m.at } : x)))
+  }
   // The message box grows with its text up to about 10 lines, then scrolls (CSS field-sizing isn't in every browser).
   useLayoutEffect(() => {
     const t = box.current
@@ -153,8 +210,12 @@ export default function HomeAI() {
 
   if (!user.admin) return <Navigate to="/" replace />
 
-  const patch = (id: string, f: (m: Msg) => Msg) => setChats((cs) => cs.map((c) => (c.id === id ? { ...c, msgs: c.msgs.map((m, i) => (i === c.msgs.length - 1 ? f(m) : m)) } : c)))
-  const remove = (id: string) => { const rest = chats.filter((c) => c.id !== id); setChats(rest); if (cur === id) setCur(rest[0]?.id ?? null) }
+  const patch = (id: string, f: (m: Msg) => Msg) => { dirty.current.add(id); setChats((cs) => cs.map((c) => (c.id === id && c.msgs ? { ...c, msgs: c.msgs.map((m, i) => (i === c.msgs!.length - 1 ? f(m) : m)) } : c))) }
+  const remove = (id: string) => {
+    dirty.current.delete(id)
+    api(`/api/localai/chats/${id}`, { method: 'DELETE' }).catch((e) => toast(`Couldn't delete it: ${(e as Error).message}`, 'err'))
+    const rest = chats.filter((c) => c.id !== id); setChats(rest); if (cur === id) setCur(rest[0]?.id ?? null)
+  }
 
   const add = async (list: FileList | File[]) => {
     setReading(true)
@@ -177,13 +238,15 @@ export default function HomeAI() {
 
   const send = async () => {
     const text = q.trim()
-    if ((!text && !files.length) || busy || reading) return
+    if ((!text && !files.length) || busy || reading || (chat && !chat.msgs)) return
     // Not crypto.randomUUID(): browsers only offer it over HTTPS, and M30 is reached over plain HTTP.
     const id = chat?.id ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
     const mine: Msg = { role: 'user', content: text, attach: files.length ? files : undefined }
     let base = chat?.msgs ?? []
-    const show = (msgs: Msg[]) => setChats((cs) => [{ id, title: chat?.title ?? (text || files[0].name).slice(0, 60), msgs: [...msgs, mine, { role: 'assistant', content: '', by: target }] }, ...cs.filter((c) => c.id !== id)])
+    const title = chat?.title ?? (text || files[0].name).slice(0, 60)
+    const show = (msgs: Msg[]) => { dirty.current.add(id); setChats((cs) => [{ id, title, at: chat?.at, msgs: [...msgs, mine, { role: 'assistant', content: '', by: target }] }, ...cs.filter((c) => c.id !== id)]) }
     show(base)
+    save({ id, title, msgs: [...base, mine] }).catch(() => {}) // the question shows on other devices at once; the answer when it's done
     setCur(id); setQ(''); setFiles([]); setBusy(true)
     const ac = new AbortController()
     stop.current = ac
@@ -240,12 +303,14 @@ export default function HomeAI() {
   }
 
   const compactNow = async () => {
-    if (!chat || busy) return
+    if (!chat?.msgs || busy) return
+    const old = chat.msgs
     const ac = new AbortController()
     stop.current = ac
     setBusy(true); setPhase('compacting')
     try {
-      const msgs = await compact(srv, chat.msgs, ac.signal)
+      const msgs = await compact(srv, old, ac.signal)
+      dirty.current.add(chat.id)
       setChats((cs) => cs.map((c) => (c.id === chat.id ? { ...c, msgs } : c)))
     } catch (e) {
       if (!ac.signal.aborted) toast(`Couldn't compact: ${(e as Error).message}`, 'err')
@@ -253,7 +318,7 @@ export default function HomeAI() {
       setBusy(false); setPhase('waiting'); stop.current = null
     }
   }
-  const used = chat ? Math.min(100, Math.round((chat.msgs.reduce((n, m) => n + tokens(m), 0) / ctx) * 100)) : 0
+  const used = chat?.msgs ? Math.min(100, Math.round((chat.msgs.reduce((n, m) => n + tokens(m), 0) / ctx) * 100)) : 0
 
   const pc = info?.pc ?? 'your PC'
   return (
@@ -288,6 +353,8 @@ export default function HomeAI() {
               <Empty icon={<Bot className="size-8" />} title="Chat with your own AI">
                 Runs entirely on {pc}. Long answers take a while: this is a big model on a small GPU. The PC has to be on with UniSense-1 started.
               </Empty>
+            ) : !chat.msgs ? (
+              <p className="flex items-center gap-2 text-sm text-zinc-400"><Spinner className="size-4" />Loading this chat…</p>
             ) : chat.msgs.map((m, i) => m.role === 'summary' ? (
               <details key={i} className="rounded-2xl border border-dashed border-white/15 px-4 py-2 text-xs text-zinc-400">
                 <summary className="cursor-pointer">Earlier conversation compacted ({m.n} message{m.n === 1 ? '' : 's'}) · show summary</summary>
@@ -302,25 +369,25 @@ export default function HomeAI() {
               <div key={i} className="text-sm leading-relaxed text-zinc-200">
                 <div className="mb-1 flex items-center gap-1.5 text-xs text-zinc-500"><Bot className="size-3.5" />{m.by === 'mini' ? 'US-1 Mini · on this phone' : `UniSense-1 · on ${pc}`}</div>
                 {m.think && (() => {
-                  const thinking = busy && i === chat.msgs.length - 1 && prog?.steps.at(-1)?.k === 'think'
+                  const thinking = busy && i === chat.msgs!.length - 1 && prog?.steps.at(-1)?.k === 'think'
                   return <details open={thinking || undefined} className="mb-2 rounded-xl border border-white/10 px-3 py-1.5 text-xs text-zinc-500">
                     <summary className="cursor-pointer select-none">{m.thinkS ? `Thought for ${m.thinkS}s` : thinking ? 'Thinking…' : 'Thinking'}</summary>
                     <div className="mt-1 max-h-60 overflow-y-auto whitespace-pre-wrap">{m.think}</div>
                   </details>
                 })()}
-                {busy && i === chat.msgs.length - 1 && prog && <Trail prog={prog} where={m.by === 'mini' ? 'this phone' : pc} />}
+                {busy && i === chat.msgs!.length - 1 && prog && <Trail prog={prog} where={m.by === 'mini' ? 'this phone' : pc} />}
                 {m.content && <Md text={m.content} />}
                 {m.error && <p className="mt-1 text-rose-300">{m.error}</p>}
                 {m.stats && <div className="mt-1 text-xs text-zinc-500">{m.stats}</div>}
               </div>
             ))}
-            {busy && phase === 'compacting' && !!chat?.msgs.at(-1)?.content && /* Compact now; an automatic one shows in the reply placeholder */<span className="flex items-center gap-2 text-sm text-zinc-400"><Spinner className="size-4" />Compacting older messages…</span>}
+            {busy && phase === 'compacting' && !!chat?.msgs?.at(-1)?.content && /* Compact now; an automatic one shows in the reply placeholder */<span className="flex items-center gap-2 text-sm text-zinc-400"><Spinner className="size-4" />Compacting older messages…</span>}
             <div ref={end} />
           </div>
           {chat && (
             <div className="mt-2 flex items-center gap-2 text-xs text-zinc-500">
               <span title="How much of the model's memory this chat fills. When it's nearly full, older messages are summarized automatically.">Memory {used}% full</span>
-              {chat.msgs.length > KEEP && <button type="button" onClick={compactNow} disabled={busy} className="cursor-pointer rounded-lg px-2 py-0.5 text-violet-300 hover:bg-white/10 disabled:pointer-events-none disabled:opacity-50">Compact now</button>}
+              {(chat.msgs?.length ?? 0) > KEEP && <button type="button" onClick={compactNow} disabled={busy} className="cursor-pointer rounded-lg px-2 py-0.5 text-violet-300 hover:bg-white/10 disabled:pointer-events-none disabled:opacity-50">Compact now</button>}
             </div>
           )}
           {(files.length > 0 || reading) && (
