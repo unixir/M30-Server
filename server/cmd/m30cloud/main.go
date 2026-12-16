@@ -21,6 +21,7 @@ import (
 	"m30cloud/internal/drive"
 	"m30cloud/internal/ftpd"
 	"m30cloud/internal/jobhunter"
+	"m30cloud/internal/localai"
 	"m30cloud/internal/media"
 	"m30cloud/internal/photos"
 	"m30cloud/internal/stocks"
@@ -107,6 +108,8 @@ func main() {
 	tm.Routes(mux, noGuest)
 	st := &stocks.Service{DB: db, Work: filepath.Join(data, "stocks-work"), JobHunterDir: os.Getenv("M30_JOBHUNTER_DIR")} // admin-only stock analyst
 	st.Routes(mux, au.Require)
+	// Home AI: chat with the LLM on the owner's PC, relayed over the home Wi-Fi (admin-only, off if unset)
+	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC")}).Routes(mux, au.Require)
 	si.Routes(mux, noGuest)
 	mux.Handle("/dav/", davHandler(data, movies, au, acc, ph))
 	// Runs a query: with one DB connection, a stuck connection freezes logins while static pages still load.

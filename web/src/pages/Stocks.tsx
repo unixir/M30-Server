@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, Card, cx, Empty, IconButton, Input, PageHeader, toast } from '../components/ui'
-import { api, useApi } from '../lib/api'
+import { api, shrink, useApi } from '../lib/api'
 
 type Signal = { symbol: string; rule: string; action: string; into?: string }
 type Row = { symbol: string; qty: number; avg: number; Price: number; Chg1d: number; Chg1m: number; Chg3m: number; Trend: string; RSI: number; value: number; gain: number; weight: number; held: boolean; error?: string; signals: Signal[] | null }
@@ -321,23 +321,6 @@ function DipCard({ data, reload }: { data?: Data; reload: () => void }) {
     </Card>
   )
 }
-
-// Screenshots go to Claude at most 1568 px on the long side (the size Claude reads them at), as JPEG.
-const shrink = (f: File) => new Promise<{ type: string; data: string; url: string }>((done, fail) => {
-  const img = new Image()
-  const src = URL.createObjectURL(f)
-  img.onload = () => {
-    const k = Math.min(1, 1568 / Math.max(img.width, img.height))
-    const c = document.createElement('canvas')
-    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k)
-    c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
-    const url = c.toDataURL('image/jpeg', 0.85)
-    URL.revokeObjectURL(src)
-    done({ type: 'image/jpeg', data: url.split(',')[1], url })
-  }
-  img.onerror = () => { URL.revokeObjectURL(src); fail(new Error(`${f.name} is not an image`)) }
-  img.src = src
-})
 
 const actionText = (a: Action) => ({
   watch_add: `Add ${a.symbol} to the watchlist`,

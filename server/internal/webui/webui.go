@@ -27,6 +27,9 @@ func Handler() http.Handler {
 			_, _ = w.Write(index)
 			return
 		}
+		if strings.HasSuffix(p, ".mjs") { // pdf.js's worker; Go's MIME table doesn't always know .mjs and browsers refuse text/plain
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		}
 		if strings.HasPrefix(p, "assets/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable") // Vite hashes these names
 		}

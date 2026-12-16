@@ -1,0 +1,326 @@
+import { Bot, FileText, Paperclip, Plus, Send, Square, Trash2, X } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Navigate } from 'react-router-dom'
+import { useUser } from '../App'
+import { Button, Card, cx, Empty, IconButton, PageHeader, Spinner, toast } from '../components/ui'
+import { api, shrink, useApi } from '../lib/api'
+
+// Chat with the LLM on the owner's PC. The server relays /api/localai/* to llama-server over the home Wi-Fi;
+// chats are kept in this browser only. Attached files are read here: text and PDFs become text in the message,
+// images are sent as pictures (only when the PC's model has its vision add-on).
+type Attach = { name: string; text?: string; url?: string } // text: file contents; url: image as a data: URL
+// A 'summary' message stands in for the n older messages that compaction replaced; it is always first.
+type Msg = { role: 'user' | 'assistant' | 'summary'; content: string; attach?: Attach[]; think?: string; stats?: string; error?: string; n?: number }
+type Chat = { id: string; title: string; msgs: Msg[] }
+type Health = 'checking' | 'ok' | 'loading' | 'off'
+
+const KEY = 'homeai.chats'
+const load = (): Chat[] => { try { return JSON.parse(localStorage.getItem(KEY) || '[]') } catch { return [] } }
+const CHARS_PER_TOKEN = 3.5 // rough average for English text and code
+const IMG_TOKENS = 700 // about what one 768 px image costs
+const REPLY_ROOM = 1500 // tokens kept free for the answer
+const KEEP = 2 // compaction keeps the last question and answer word for word
+const COMPACT_PROMPT = 'Summarize our conversation so far for your own memory: key facts, decisions, names, numbers, what each attached file or image contained, and any open questions. At most 250 words. Reply with the summary only.'
+const API = '/api/localai/v1/chat/completions'
+const IMG_PX = 768 // smaller than Claude's 1568: the PC reads image tokens slowly
+const ACCEPT = '.txt,.md,.csv,.tsv,.json,.log,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,.go,.java,.kt,.c,.h,.cpp,.cs,.rs,.sh,.ps1,.sql,.yaml,.yml,.ini,.toml,.pdf,text/*,application/pdf'
+
+async function pdfText(f: File) {
+  const pdfjs = await import('pdfjs-dist') // loaded only when a PDF is attached (it's large)
+  pdfjs.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default
+  const doc = await pdfjs.getDocument({ data: await f.arrayBuffer() }).promise
+  const pages: string[] = []
+  for (let i = 1; i <= doc.numPages; i++) {
+    const items = (await (await doc.getPage(i)).getTextContent()).items
+    pages.push(items.map((it) => ('str' in it ? it.str + (it.hasEOL ? '\n' : '') : '')).join(''))
+  }
+  const text = pages.join('\n\n').trim()
+  if (!text) throw new Error(`${f.name} has no text to read (a scanned PDF?)`)
+  return text
+}
+
+async function readFile(f: File, vision: boolean): Promise<Attach> {
+  if (f.type.startsWith('image/')) {
+    if (!vision) throw new Error(`${f.name}: the model on your PC can't read images yet`)
+    return { name: f.name, url: (await shrink(f, IMG_PX)).url }
+  }
+  if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) return { name: f.name, text: await pdfText(f) }
+  if (f.size > 4_000_000) throw new Error(`${f.name} is too big to read`)
+  const text = await f.text()
+  if (text.includes('\u0000')) throw new Error(`${f.name} isn't a text file`)
+  return { name: f.name, text }
+}
+
+// Estimated tokens a message takes in the model's memory (its thinking isn't sent back, so it doesn't count).
+const tokens = (m: Msg) => Math.ceil((m.content.length + (m.attach ?? []).reduce((n, a) => n + (a.text?.length ?? 0) + 40, 0)) / CHARS_PER_TOKEN)
+  + (m.attach ?? []).filter((a) => a.url).length * IMG_TOKENS + 8
+
+async function ask(body: object, signal: AbortSignal) {
+  const res = await fetch(API, { method: 'POST', credentials: 'same-origin', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  if (res.status === 401) window.dispatchEvent(new Event('m30:unauthorized'))
+  if (!res.ok || !res.body) throw new Error(await res.json().then((j) => j.error?.message ?? j.error).catch(() => res.statusText))
+  return res
+}
+
+// Replaces all but the last KEEP messages with a summary the model writes. The older messages are the same
+// prefix the PC already has cached from the last answer, so only the short instruction is new work for it.
+async function compact(msgs: Msg[], signal: AbortSignal): Promise<Msg[]> {
+  if (msgs.length <= KEEP) return msgs
+  const old = msgs.slice(0, -KEEP)
+  const j = await (await ask({ max_tokens: 500, messages: [...old.map(wire), { role: 'user', content: COMPACT_PROMPT }] }, signal)).json()
+  const summary = (j.choices?.[0]?.message?.content ?? '').trim()
+  if (!summary) throw new Error('The model returned an empty summary')
+  return [{ role: 'summary', content: summary, n: old.reduce((k, m) => k + (m.role === 'summary' ? m.n ?? 0 : 1), 0) }, ...msgs.slice(-KEEP)]
+}
+
+// What the model gets for one message: file texts first, then what was typed; images as picture parts.
+function wire(m: Msg) {
+  if (m.role === 'summary') return { role: 'system', content: `Summary of the earlier part of this conversation (older messages were compacted):\n${m.content}` }
+  const docs = (m.attach ?? []).filter((a) => a.text !== undefined).map((a) => `File: ${a.name}\n\`\`\`\n${a.text}\n\`\`\``)
+  const text = [...docs, m.content].filter(Boolean).join('\n\n')
+  const imgs = (m.attach ?? []).filter((a) => a.url)
+  return { role: m.role, content: imgs.length ? [{ type: 'text', text }, ...imgs.map((a) => ({ type: 'image_url', image_url: { url: a.url } }))] : text }
+}
+
+export default function HomeAI() {
+  const { user } = useUser()
+  const [chats, setChats] = useState<Chat[]>(load)
+  const [cur, setCur] = useState<string | null>(() => load()[0]?.id ?? null)
+  const [q, setQ] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [health, setHealth] = useState<Health>('checking')
+  const [model, setModel] = useState('')
+  const [vision, setVision] = useState(false)
+  const [ctx, setCtx] = useState(8192) // the model's memory in tokens, from the PC's settings
+  const [phase, setPhase] = useState<'waiting' | 'compacting'>('waiting')
+  const [files, setFiles] = useState<Attach[]>([])
+  const [reading, setReading] = useState(false)
+  const stop = useRef<AbortController | null>(null)
+  const end = useRef<HTMLDivElement>(null)
+  const { data: info } = useApi<{ pc: string }>(user.admin ? '/api/localai/info' : null)
+  const chat = chats.find((c) => c.id === cur)
+
+  useEffect(() => {
+    try { localStorage.setItem(KEY, JSON.stringify(chats)) } catch { toast('Chats are too big to save in this browser: delete some old ones', 'err') }
+  }, [chats])
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [chat?.msgs])
+  useEffect(() => {
+    if (!user.admin) return
+    const check = async () => {
+      const r = await fetch('/api/localai/health', { credentials: 'same-origin' }).catch(() => null)
+      const h: Health = r?.ok ? 'ok' : r?.status === 503 ? 'loading' : 'off'
+      setHealth(h)
+      if (h === 'ok') {
+        api<{ data: { id: string }[] }>('/api/localai/v1/models').then((m) => setModel((m.data[0]?.id ?? '').split(/[\\/]/).pop()!.replace(/\.gguf$/, '').replace(/-\d+-of-\d+$/, ''))).catch(() => {})
+        api<{ modalities?: { vision?: boolean }; default_generation_settings?: { n_ctx?: number } }>('/api/localai/props').then((p) => {
+          setVision(!!p.modalities?.vision)
+          if (p.default_generation_settings?.n_ctx) setCtx(p.default_generation_settings.n_ctx)
+        }).catch(() => {})
+      }
+    }
+    check()
+    const t = setInterval(check, 15000)
+    return () => clearInterval(t)
+  }, [user.admin])
+
+  if (!user.admin) return <Navigate to="/" replace />
+
+  const patch = (id: string, f: (m: Msg) => Msg) => setChats((cs) => cs.map((c) => (c.id === id ? { ...c, msgs: c.msgs.map((m, i) => (i === c.msgs.length - 1 ? f(m) : m)) } : c)))
+  const remove = (id: string) => { const rest = chats.filter((c) => c.id !== id); setChats(rest); if (cur === id) setCur(rest[0]?.id ?? null) }
+
+  const add = async (list: FileList | File[]) => {
+    setReading(true)
+    const got: Attach[] = []
+    // File text may fill half the model's memory; the rest is for the chat, the question and the answer.
+    let room = Math.floor((ctx / 2) * CHARS_PER_TOKEN) - files.reduce((n, a) => n + (a.text?.length ?? 0), 0)
+    for (const f of [...list]) {
+      try {
+        const a = await readFile(f, vision)
+        if (a.text !== undefined) {
+          if (room <= 0) { toast(`${f.name} left out: the message already has as much file text as the model can take`, 'err'); continue }
+          if (a.text.length > room) { a.text = a.text.slice(0, room); toast(`${f.name} was cut to its first ${room.toLocaleString()} characters to fit`, 'err') }
+          room -= a.text.length
+        }
+        got.push(a)
+      } catch (e) { toast((e as Error).message, 'err') }
+    }
+    setFiles((p) => [...p, ...got]); setReading(false)
+  }
+
+  const send = async () => {
+    const text = q.trim()
+    if ((!text && !files.length) || busy || reading) return
+    const id = chat?.id ?? crypto.randomUUID()
+    const mine: Msg = { role: 'user', content: text, attach: files.length ? files : undefined }
+    let base = chat?.msgs ?? []
+    const show = (msgs: Msg[]) => setChats((cs) => [{ id, title: chat?.title ?? (text || files[0].name).slice(0, 60), msgs: [...msgs, mine, { role: 'assistant', content: '' }] }, ...cs.filter((c) => c.id !== id)])
+    show(base)
+    setCur(id); setQ(''); setFiles([]); setBusy(true)
+    const ac = new AbortController()
+    stop.current = ac
+    try {
+      // Too full for this question and its answer: compact the older messages first.
+      if ([...base, mine].reduce((n, m) => n + tokens(m), 0) + REPLY_ROOM > ctx && base.length > KEEP) {
+        setPhase('compacting')
+        base = await compact(base, ac.signal)
+        show(base)
+      }
+      setPhase('waiting')
+      const res = await ask({ stream: true, messages: [...base, mine].map(wire) }, ac.signal)
+      const rd = res.body!.pipeThrough(new TextDecoderStream()).getReader()
+      let buf = ''
+      for (;;) {
+        const { value, done } = await rd.read()
+        if (done) break
+        buf += value
+        const lines = buf.split('\n')
+        buf = lines.pop()!
+        for (const l of lines) {
+          if (!l.startsWith('data: ') || l === 'data: [DONE]') continue
+          const j = JSON.parse(l.slice(6))
+          if (j.error) throw new Error(j.error.message ?? String(j.error))
+          const d = j.choices?.[0]?.delta ?? {}
+          const t = j.timings
+          patch(id, (m) => ({
+            ...m, content: m.content + (d.content ?? ''), think: (m.think ?? '') + (d.reasoning_content ?? ''),
+            stats: t?.predicted_n ? `${t.predicted_per_second.toFixed(1)} tokens/s · ${t.predicted_n} tokens` : m.stats,
+          }))
+        }
+      }
+    } catch (e) {
+      if (!ac.signal.aborted) patch(id, (m) => ({ ...m, error: (e as Error).message }))
+    } finally {
+      setBusy(false); setPhase('waiting'); stop.current = null
+    }
+  }
+
+  const compactNow = async () => {
+    if (!chat || busy) return
+    const ac = new AbortController()
+    stop.current = ac
+    setBusy(true); setPhase('compacting')
+    try {
+      const msgs = await compact(chat.msgs, ac.signal)
+      setChats((cs) => cs.map((c) => (c.id === chat.id ? { ...c, msgs } : c)))
+    } catch (e) {
+      if (!ac.signal.aborted) toast(`Couldn't compact: ${(e as Error).message}`, 'err')
+    } finally {
+      setBusy(false); setPhase('waiting'); stop.current = null
+    }
+  }
+  const used = chat ? Math.min(100, Math.round((chat.msgs.reduce((n, m) => n + tokens(m), 0) / ctx) * 100)) : 0
+
+  const pc = info?.pc ?? 'your PC'
+  return (
+    <div>
+      <PageHeader title="Home AI" subtitle={<>Your own local server: <b className="text-zinc-200">{model || 'the LLM'}</b> runs on <b className="text-zinc-200">{pc}</b>, relayed by this M30 over your home Wi-Fi. Nothing goes to the cloud.</>}>
+        <Status h={health} />
+        <Button icon={<Plus className="size-4" />} onClick={() => setCur(null)}>New chat</Button>
+      </PageHeader>
+      <div className="grid gap-4 md:grid-cols-[15rem_1fr]">
+        <Card className="hidden max-h-[calc(100dvh-12rem)] self-start overflow-auto p-2 md:block">
+          {chats.length === 0 && <p className="p-3 text-sm text-zinc-500">No chats yet.</p>}
+          {chats.map((c) => (
+            <div key={c.id} className={cx('group flex items-center gap-1 rounded-2xl pl-3 text-sm', c.id === cur ? 'bg-white/10 text-white' : 'text-zinc-400 hover:bg-white/[0.05]')}>
+              <button onClick={() => setCur(c.id)} className="min-w-0 flex-1 cursor-pointer truncate py-2.5 text-left">{c.title}</button>
+              <IconButton label="Delete chat" onClick={() => remove(c.id)} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"><Trash2 className="size-4" /></IconButton>
+            </div>
+          ))}
+        </Card>
+        <Card className="flex h-[calc(100dvh-17rem)] min-h-96 flex-col p-3 sm:p-4 md:h-[calc(100dvh-12rem)]">
+          {chats.length > 0 && (
+            <div className="mb-2 flex gap-2 md:hidden">
+              <select value={cur ?? ''} onChange={(e) => setCur(e.target.value || null)} aria-label="Chat" className="h-10 min-w-0 flex-1 rounded-2xl border border-white/10 bg-zinc-900 px-3 text-sm">
+                <option value="">New chat</option>
+                {chats.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
+              </select>
+              {chat && <IconButton label="Delete chat" onClick={() => remove(chat.id)}><Trash2 className="size-4" /></IconButton>}
+            </div>
+          )}
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
+            {!chat ? (
+              <Empty icon={<Bot className="size-8" />} title="Chat with your own AI">
+                Runs entirely on {pc}. Long answers take a while: this is a big model on a small GPU. The PC has to be on with Home AI started.
+              </Empty>
+            ) : chat.msgs.map((m, i) => m.role === 'summary' ? (
+              <details key={i} className="rounded-2xl border border-dashed border-white/15 px-4 py-2 text-xs text-zinc-400">
+                <summary className="cursor-pointer">Earlier conversation compacted ({m.n} message{m.n === 1 ? '' : 's'}) · show summary</summary>
+                <div className="mt-2 whitespace-pre-wrap text-zinc-300">{m.content}</div>
+              </details>
+            ) : m.role === 'user' ? (
+              <div key={i} className="ml-auto flex w-fit max-w-[85%] flex-col items-end gap-1.5">
+                {m.attach && <Chips list={m.attach} />}
+                {m.content && <div className="whitespace-pre-wrap rounded-2xl bg-violet-500/20 px-4 py-2 text-sm">{m.content}</div>}
+              </div>
+            ) : (
+              <div key={i} className="text-sm leading-relaxed text-zinc-200">
+                <div className="mb-1 flex items-center gap-1.5 text-xs text-zinc-500"><Bot className="size-3.5" />Home AI · on {pc}</div>
+                {m.think && <details className="mb-2 text-xs text-zinc-500"><summary className="cursor-pointer">Thinking</summary><div className="mt-1 whitespace-pre-wrap">{m.think}</div></details>}
+                {m.content ? <Md text={m.content} /> : !m.error && busy && i === chat.msgs.length - 1 && <span className="flex items-center gap-2 text-zinc-400"><Spinner className="size-4" />{phase === 'compacting' ? 'Chat is full: compacting older messages first…' : m.think ? 'Thinking…' : 'Waiting for your PC…'}</span>}
+                {m.error && <p className="mt-1 text-rose-300">{m.error}</p>}
+                {m.stats && <div className="mt-1 text-xs text-zinc-500">{m.stats}</div>}
+              </div>
+            ))}
+            {busy && phase === 'compacting' && !!chat?.msgs.at(-1)?.content && /* Compact now; an automatic one shows in the reply placeholder */<span className="flex items-center gap-2 text-sm text-zinc-400"><Spinner className="size-4" />Compacting older messages…</span>}
+            <div ref={end} />
+          </div>
+          {chat && (
+            <div className="mt-2 flex items-center gap-2 text-xs text-zinc-500">
+              <span title="How much of the model's memory this chat fills. When it's nearly full, older messages are summarized automatically.">Memory {used}% full</span>
+              {chat.msgs.length > KEEP && <button type="button" onClick={compactNow} disabled={busy} className="cursor-pointer rounded-lg px-2 py-0.5 text-violet-300 hover:bg-white/10 disabled:pointer-events-none disabled:opacity-50">Compact now</button>}
+            </div>
+          )}
+          {(files.length > 0 || reading) && (
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <Chips list={files} onRemove={(i) => setFiles(files.filter((_, j) => j !== i))} />
+              {reading && <span className="flex items-center gap-2 text-xs text-zinc-400"><Spinner className="size-3.5" />Reading file…</span>}
+            </div>
+          )}
+          <form onSubmit={(e) => { e.preventDefault(); send() }} className="mt-3 flex items-end gap-2">
+            <label className={cx('inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-2xl border border-white/[0.08] bg-white/[0.06] text-zinc-300 hover:bg-white/[0.12] focus-within:outline-2 focus-within:outline-violet-400', (busy || reading) && 'pointer-events-none opacity-50')}
+              title={vision ? 'Attach files, PDFs or images' : 'Attach text files or PDFs'}>
+              <Paperclip className="size-4" /><span className="sr-only">Attach files</span>
+              <input type="file" multiple accept={vision ? `${ACCEPT},image/*` : ACCEPT} className="sr-only" onChange={(e) => { if (e.target.files) add(e.target.files); e.target.value = '' }} />
+            </label>
+            <textarea value={q} onChange={(e) => setQ(e.target.value)} rows={1} placeholder="Message your own AI…" aria-label="Message"
+              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }}
+              onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); add(e.clipboardData.files) } }}
+              className="max-h-40 min-h-11 min-w-0 flex-1 resize-none rounded-2xl border border-white/10 bg-white/[0.05] px-4 py-2.5 text-sm outline-none [field-sizing:content] placeholder:text-zinc-500 focus:border-violet-400/60" />
+            {busy
+              ? <Button type="button" onClick={() => stop.current?.abort()} icon={<Square className="size-4" />}>Stop</Button>
+              : <Button type="submit" variant="primary" disabled={(!q.trim() && !files.length) || reading} icon={<Send className="size-4" />}>Send</Button>}
+          </form>
+        </Card>
+      </div>
+    </div>
+  )
+}
+
+// Attached files as small chips (images as thumbnails); with onRemove, each gets an ✕.
+function Chips({ list, onRemove }: { list: Attach[]; onRemove?: (i: number) => void }) {
+  return <>{list.map((a, i) => (
+    <span key={i} className="relative flex max-w-60 items-center gap-2 rounded-xl bg-white/[0.06] p-1.5 pr-3 text-xs text-zinc-300">
+      {a.url ? <img src={a.url} alt={a.name} className="size-10 rounded-lg object-cover" /> : <FileText className="size-4 shrink-0 text-violet-300" />}
+      <span className="truncate">{a.name}</span>
+      {a.text !== undefined && <span className="shrink-0 text-zinc-500">{a.text.length.toLocaleString()} chars</span>}
+      {onRemove && <button type="button" aria-label={`Remove ${a.name}`} onClick={() => onRemove(i)} className="absolute -right-1.5 -top-1.5 grid size-5 cursor-pointer place-items-center rounded-full bg-zinc-800 text-zinc-200 hover:bg-rose-500"><X className="size-3" /></button>}
+    </span>
+  ))}</>
+}
+
+function Status({ h }: { h: Health }) {
+  const [dot, text] = { checking: ['bg-zinc-500', 'Checking PC…'], ok: ['bg-emerald-400', 'PC online'], loading: ['bg-amber-400', 'Model loading'], off: ['bg-rose-400', 'PC offline'] }[h]
+  return <span className="flex items-center gap-2 rounded-2xl bg-white/[0.06] px-3 py-2 text-sm text-zinc-300"><span className={cx('size-2 rounded-full', dot)} />{text}</span>
+}
+
+// Just enough markdown for chat answers: ``` blocks, `code` and **bold**. No HTML is ever injected.
+function Md({ text }: { text: string }) {
+  return <>{text.split('```').map((part, i) => i % 2
+    ? <pre key={i} className="my-2 overflow-x-auto rounded-xl bg-black/40 p-3 text-xs"><code>{part.replace(/^[\w+#.-]*\n/, '')}</code></pre>
+    : <span key={i} className="whitespace-pre-wrap">{inline(part)}</span>)}</>
+}
+function inline(s: string): ReactNode[] {
+  return s.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map((p, i) =>
+    p.length > 2 && p[0] === '`' ? <code key={i} className="rounded bg-white/10 px-1 text-[0.9em]">{p.slice(1, -1)}</code>
+      : p.length > 4 && p.startsWith('**') ? <strong key={i}>{p.slice(2, -2)}</strong> : p)
+}

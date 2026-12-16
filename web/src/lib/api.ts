@@ -147,3 +147,20 @@ export async function uploadFiles(files: File[], dir: string, onDone?: () => voi
   }
   onDone?.()
 }
+
+/** Shrinks an image to at most `max` px on the long side, as JPEG. Claude reads screenshots at 1568 px. */
+export const shrink = (f: File, max = 1568) => new Promise<{ type: string; data: string; url: string }>((done, fail) => {
+  const img = new Image()
+  const src = URL.createObjectURL(f)
+  img.onload = () => {
+    const k = Math.min(1, max / Math.max(img.width, img.height))
+    const c = document.createElement('canvas')
+    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k)
+    c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
+    const url = c.toDataURL('image/jpeg', 0.85)
+    URL.revokeObjectURL(src)
+    done({ type: 'image/jpeg', data: url.split(',')[1], url })
+  }
+  img.onerror = () => { URL.revokeObjectURL(src); fail(new Error(`${f.name} is not an image`)) }
+  img.src = src
+})
