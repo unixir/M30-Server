@@ -1,8 +1,8 @@
-import { Bot, Check, FileText, Paperclip, Plus, Send, Square, Trash2, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { Bot, Check, FileText, MessagesSquare, Paperclip, Plus, Send, Square, Trash2, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
-import { Button, Card, cx, Empty, IconButton, Md, PageHeader, Progress, Spinner, toast, US1Badge } from '../components/ui'
+import { Button, Card, cx, Empty, IconButton, Md, Modal, PageHeader, Progress, Spinner, toast, US1Badge } from '../components/ui'
 import { api, shrink, useApi, useUS1 } from '../lib/api'
 
 // Chat with the LLM on the owner's PC. The server relays /api/localai/* to llama-server over the home Wi-Fi;
@@ -39,6 +39,8 @@ const KEEP = 2 // compaction keeps the last question and answer word for word
 const COMPACT_PROMPT = 'Summarize our conversation so far for your own memory: key facts, decisions, names, numbers, what each attached file or image contained, and any open questions. At most 250 words. Reply with the summary only.'
 const IMG_PX = 768 // smaller than Claude's 1568: the PC reads image tokens slowly
 const ACCEPT = '.txt,.md,.csv,.tsv,.json,.log,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,.go,.java,.kt,.c,.h,.cpp,.cs,.rs,.sh,.ps1,.sql,.yaml,.yml,.ini,.toml,.pdf,text/*,application/pdf'
+// Phones have no Shift+Enter: there Enter adds a line and the Send button sends, as on Claude's page.
+const TOUCH = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
 
 async function pdfText(f: File) {
   const pdfjs = await import('pdfjs-dist') // loaded only when a PDF is attached (it's large)
@@ -118,12 +120,21 @@ export default function HomeAI() {
   const [reading, setReading] = useState(false)
   const stop = useRef<AbortController | null>(null)
   const end = useRef<HTMLDivElement>(null)
+  const box = useRef<HTMLTextAreaElement>(null)
+  const [picking, setPicking] = useState(false) // the chat list, opened on phones
   const { data: info } = useApi<{ pc: string }>(user.admin ? '/api/localai/info' : null)
   const chat = chats.find((c) => c.id === cur)
 
   useEffect(() => {
     try { localStorage.setItem(KEY, JSON.stringify(chats)) } catch { toast('Chats are too big to save in this browser: delete some old ones', 'err') }
   }, [chats])
+  // The message box grows with its text up to about 10 lines, then scrolls (CSS field-sizing isn't in every browser).
+  useLayoutEffect(() => {
+    const t = box.current
+    if (!t) return
+    t.style.height = 'auto'
+    t.style.height = `${Math.min(t.scrollHeight + 2, 240)}px`
+  }, [q])
   useEffect(() => {
     if (!busy) return
     const t = setInterval(() => setNow(Date.now()), 500)
@@ -260,24 +271,18 @@ export default function HomeAI() {
       </PageHeader>
       <div className="grid gap-4 md:grid-cols-[15rem_1fr]">
         <Card className="hidden max-h-[calc(100dvh-12rem)] self-start overflow-auto p-2 md:block">
-          {chats.length === 0 && <p className="p-3 text-sm text-zinc-500">No chats yet.</p>}
-          {chats.map((c) => (
-            <div key={c.id} className={cx('group flex items-center gap-1 rounded-2xl pl-3 text-sm', c.id === cur ? 'bg-white/10 text-white' : 'text-zinc-400 hover:bg-white/[0.05]')}>
-              <button onClick={() => setCur(c.id)} className="min-w-0 flex-1 cursor-pointer truncate py-2.5 text-left">{c.title}</button>
-              <IconButton label="Delete chat" onClick={() => remove(c.id)} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"><Trash2 className="size-4" /></IconButton>
-            </div>
-          ))}
+          <ChatList chats={chats} cur={cur} pick={setCur} remove={remove} />
         </Card>
         <Card className="flex h-[calc(100dvh-17rem)] min-h-96 flex-col p-3 sm:p-4 md:h-[calc(100dvh-12rem)]">
-          {chats.length > 0 && (
-            <div className="mb-2 flex gap-2 md:hidden">
-              <select value={cur ?? ''} onChange={(e) => setCur(e.target.value || null)} aria-label="Chat" className="h-10 min-w-0 flex-1 rounded-2xl border border-white/10 bg-zinc-900 px-3 text-sm">
-                <option value="">New chat</option>
-                {chats.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
-              </select>
-              {chat && <IconButton label="Delete chat" onClick={() => remove(chat.id)}><Trash2 className="size-4" /></IconButton>}
-            </div>
+          {chats.length > 0 && ( // phones: the chat list opens over the page, like Claude's app
+            <Button className="mb-2 min-w-0 justify-start md:hidden" icon={<MessagesSquare className="size-4 shrink-0" />} onClick={() => setPicking(true)}>
+              <span className="truncate">{chat?.title ?? 'New chat'}</span><span className="ml-auto shrink-0 pl-2 text-xs text-zinc-500">{chats.length} chat{chats.length === 1 ? '' : 's'}</span>
+            </Button>
           )}
+          <Modal open={picking} onClose={() => setPicking(false)} title="Your chats">
+            <Button variant="primary" className="mb-2 w-full" icon={<Plus className="size-4" />} onClick={() => { setCur(null); setPicking(false) }}>New chat</Button>
+            <ChatList chats={chats} cur={cur} pick={(id) => { setCur(id); setPicking(false) }} remove={remove} touch />
+          </Modal>
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
             {!chat ? (
               <Empty icon={<Bot className="size-8" />} title="Chat with your own AI">
@@ -330,10 +335,11 @@ export default function HomeAI() {
               <Paperclip className="size-4" /><span className="sr-only">Attach files</span>
               <input type="file" multiple accept={vision ? `${ACCEPT},image/*` : ACCEPT} className="sr-only" onChange={(e) => { if (e.target.files) add(e.target.files); e.target.value = '' }} />
             </label>
-            <textarea value={q} onChange={(e) => setQ(e.target.value)} rows={1} placeholder="Message your own AI…" aria-label="Message"
-              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }}
+            <textarea ref={box} value={q} onChange={(e) => setQ(e.target.value)} rows={1} aria-label="Message"
+              placeholder={TOUCH ? 'Message your own AI…' : 'Message your own AI… (Shift+Enter for a new line)'}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !TOUCH && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }}
               onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); add(e.clipboardData.files) } }}
-              className="max-h-40 min-h-11 min-w-0 flex-1 resize-none rounded-2xl border border-white/10 bg-white/[0.05] px-4 py-2.5 text-sm outline-none [field-sizing:content] placeholder:text-zinc-500 focus:border-violet-400/60" />
+              className="max-h-60 min-h-11 min-w-0 flex-1 resize-none overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-white/[0.05] px-4 py-2.5 text-sm leading-5 outline-none placeholder:text-zinc-500 focus:border-violet-400/60" />
             {busy
               ? <Button type="button" onClick={() => stop.current?.abort()} icon={<Square className="size-4" />}>Stop</Button>
               : <Button type="submit" variant="primary" disabled={(!q.trim() && !files.length) || reading} icon={<Send className="size-4" />}>Send</Button>}
@@ -382,4 +388,15 @@ function Trail({ prog: { steps, live }, where }: { prog: Prog; where: string }) 
       })}
     </ul>
   )
+}
+
+// The chats kept in this browser, newest first: tap to switch. On touch screens the delete button always shows.
+function ChatList({ chats, cur, pick, remove, touch }: { chats: Chat[]; cur: string | null; pick: (id: string) => void; remove: (id: string) => void; touch?: boolean }) {
+  if (!chats.length) return <p className="p-3 text-sm text-zinc-500">No chats yet.</p>
+  return <>{chats.map((c) => (
+    <div key={c.id} className={cx('group flex items-center gap-1 rounded-2xl pl-3 text-sm', c.id === cur ? 'bg-white/10 text-white' : 'text-zinc-400 hover:bg-white/[0.05]')}>
+      <button onClick={() => pick(c.id)} className="min-w-0 flex-1 cursor-pointer truncate py-2.5 text-left">{c.title}</button>
+      <IconButton label={`Delete chat: ${c.title}`} onClick={() => remove(c.id)} className={touch ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}><Trash2 className="size-4" /></IconButton>
+    </div>
+  ))}</>
 }
