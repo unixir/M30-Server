@@ -17,9 +17,13 @@ import (
 
 	"m30cloud/internal/auth"
 	"m30cloud/internal/httpx"
+	"m30cloud/internal/localai"
 )
 
-type Service struct{ Dir string } // empty = feature off
+type Service struct {
+	Dir string // empty = feature off
+	US1 string // UniSense-1 (llama-server on the PC): "us-1" may only be chosen while it answers
+}
 
 func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler) {
 	if s.Dir == "" {
@@ -132,6 +136,7 @@ type settings struct {
 	Titles          []string `json:"titles"`
 	Locations       []string `json:"locations"`
 	SkipSources     []string `json:"skipSources"`
+	AI              string   `json:"ai"` // "" = Claude, "us-1" = UniSense-1 on the PC
 }
 
 // boards are the job hunter's sources (its sources.go); the panel can turn each off.
@@ -176,7 +181,16 @@ func (s *Service) put(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "keep at least one job board on")
 		return
 	}
+	if in.AI != "" && in.AI != localai.Model {
+		httpx.Error(w, 400, "ai must be empty (Claude) or us-1")
+		return
+	}
 	m := s.readMap("config.json")
+	if in.AI == localai.Model && m["ai"] != localai.Model && !localai.Up(r.Context(), s.US1) {
+		httpx.Error(w, http.StatusConflict, "UniSense-1 is offline: start it on your PC first")
+		return
+	}
+	m["ai"] = in.AI
 	m["skipSources"] = skip
 	m["intervalHours"], m["minMatch"], m["paused"], m["excludeContract"] = in.IntervalHours, in.MinMatch, in.Paused, in.ExcludeContract
 	m["titles"], m["locations"] = in.Titles, in.Locations

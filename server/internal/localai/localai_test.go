@@ -1,6 +1,8 @@
 package localai
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -48,5 +50,27 @@ func TestRelay(t *testing.T) {
 	admin = false
 	if c := do("POST", "/api/localai/v1/chat/completions"); c != 403 {
 		t.Fatalf("non-admin got %d", c)
+	}
+}
+
+func TestAskAndUp(t *testing.T) {
+	var got string
+	pc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/chat/completions" {
+			b, _ := io.ReadAll(r.Body)
+			got = string(b)
+			w.Write([]byte(`{"choices":[{"message":{"content":"hi"}}],"usage":{"prompt_tokens":7,"completion_tokens":1}}`))
+		}
+	}))
+	defer pc.Close()
+	if !Up(context.Background(), pc.URL) || Up(context.Background(), "http://127.0.0.1:1") || Up(context.Background(), "") {
+		t.Fatal("Up is wrong")
+	}
+	a, in, out, err := Ask(context.Background(), pc.URL, "sys", "q", []string{"data:image/png;base64,AA=="})
+	if err != nil || a != "hi" || in != 7 || out != 1 {
+		t.Fatalf("got %q %d %d %v", a, in, out, err)
+	}
+	if !strings.Contains(got, `"image_url"`) || !strings.Contains(got, `"role":"system"`) {
+		t.Fatalf("request: %s", got)
 	}
 }

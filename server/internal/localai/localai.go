@@ -3,10 +3,16 @@
 package localai
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
+	"time"
 
 	"m30cloud/internal/auth"
 	"m30cloud/internal/httpx"
@@ -56,4 +62,67 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("GET /api/localai/info", admin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]string{"pc": s.PC})
 	})))
+}
+
+// Model is the name the apps' settings use for UniSense-1, the LLM on the owner's PC.
+const Model = "us-1"
+
+// Up says whether UniSense-1 at base is loaded and answering.
+func Up(ctx context.Context, base string) bool {
+	if base == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(base, "/")+"/health", nil)
+	if err != nil {
+		return false
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
+	}
+	res.Body.Close()
+	return res.StatusCode == 200
+}
+
+// Ask sends one question to UniSense-1 and returns its answer with the tokens it read and wrote.
+// imgs are data: URLs. It has no tools (no web search), so the prompt must hold everything it needs.
+func Ask(ctx context.Context, base, system, prompt string, imgs []string) (string, int, int, error) {
+	var content any = prompt
+	if len(imgs) > 0 {
+		parts := []map[string]any{{"type": "text", "text": prompt}}
+		for _, u := range imgs {
+			parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": u}})
+		}
+		content = parts
+	}
+	body, _ := json.Marshal(map[string]any{"messages": []map[string]any{{"role": "system", "content": system}, {"role": "user", "content": content}}})
+	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(base, "/")+"/v1/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return "", 0, 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", 0, 0, fmt.Errorf("us-1: %v", err)
+	}
+	defer res.Body.Close()
+	var r struct {
+		Choices []struct {
+			Message struct{ Content string } `json:"message"`
+		} `json:"choices"`
+		Usage struct {
+			In  int `json:"prompt_tokens"`
+			Out int `json:"completion_tokens"`
+		} `json:"usage"`
+		Error struct{ Message string } `json:"error"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&r); err != nil {
+		return "", 0, 0, fmt.Errorf("us-1: unreadable answer (HTTP %d)", res.StatusCode)
+	}
+	if res.StatusCode != 200 || len(r.Choices) == 0 {
+		return "", 0, 0, fmt.Errorf("us-1: HTTP %d: %s", res.StatusCode, r.Error.Message)
+	}
+	return r.Choices[0].Message.Content, r.Usage.In, r.Usage.Out, nil
 }

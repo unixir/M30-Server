@@ -214,3 +214,24 @@ func TestBoardKeysKeepOtherLines(t *testing.T) {
 		t.Fatalf("clear: %q", b)
 	}
 }
+
+func TestUS1OnlyWhileUp(t *testing.T) {
+	s, h, dir := setup(t)
+	body := `{"intervalHours":3,"minMatch":70,"titles":["Dev"],"locations":["Pune"],"ai":"us-1"}`
+	s.US1 = "http://127.0.0.1:1" // nothing listens: PC off
+	if rr := do(h, true, "PUT", "/api/jobhunter/config", body); rr.Code != 409 {
+		t.Fatalf("offline: want 409, got %d", rr.Code)
+	}
+	pc := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer pc.Close()
+	s.US1 = pc.URL
+	if rr := do(h, true, "PUT", "/api/jobhunter/config", body); rr.Code != 204 {
+		t.Fatalf("online: want 204, got %d %s", rr.Code, rr.Body)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "config.json")); !strings.Contains(string(b), `"ai": "us-1"`) {
+		t.Fatalf("config.json: %s", b)
+	}
+	if rr := do(h, true, "PUT", "/api/jobhunter/config", strings.Replace(body, "us-1", "gpt", 1)); rr.Code != 400 {
+		t.Fatalf("unknown ai: want 400, got %d", rr.Code)
+	}
+}

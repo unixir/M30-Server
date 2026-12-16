@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, Card, Empty, Input, Modal, PageHeader, toast } from '../components/ui'
-import { api, bytes, fileUrl, useApi, type Entry } from '../lib/api'
+import { api, bytes, fileUrl, useApi, useUS1, type Entry } from '../lib/api'
 
 type Job = { ID: string; Title: string; Company: string; Location: string; URL: string; Status: string; Match: number; ApplyEmail: string; RemoteIntl: boolean; Folder: string; Seen: string; Reason: string; MakeErr: string; Pending: string[] | null }
 
@@ -126,7 +126,7 @@ function JobDetails({ j, reload }: { j: Job; reload: () => void }) {
 }
 
 type JH = {
-  config: { intervalHours?: number; minMatch?: number; paused?: boolean; excludeContract?: boolean; titles?: string[]; locations?: string[]; skipSources?: string[] }
+  config: { intervalHours?: number; minMatch?: number; paused?: boolean; excludeContract?: boolean; titles?: string[]; locations?: string[]; skipSources?: string[]; ai?: string }
   keys?: Record<string, boolean> // which board API keys are set; values never come back
   usage?: Record<string, { calls: number; input: number; output: number; sonnetCalls: number }>
   status: { running?: boolean; lastRun?: string; nextRun?: string; lastSummary?: string; lastError?: string }
@@ -140,10 +140,11 @@ const BOARDS: [string, string][] = [['remotive', 'Remotive'], ['remoteok', 'Remo
 
 function SettingsCard() {
   const { data, error, reload } = useApi<JH>('/api/jobhunter')
-  const [f, setF] = useState({ intervalHours: 3, minMatch: 70, paused: false, excludeContract: true, titles: '', locations: '', skipSources: [] as string[] })
+  const [f, setF] = useState({ intervalHours: 3, minMatch: 70, paused: false, excludeContract: true, titles: '', locations: '', skipSources: [] as string[], ai: '' })
+  const us1 = useUS1()
   useEffect(() => {
     const c = data?.config
-    if (c) setF({ intervalHours: c.intervalHours ?? 3, minMatch: c.minMatch ?? 70, paused: !!c.paused, excludeContract: c.excludeContract !== false, titles: (c.titles ?? []).join('\n'), locations: (c.locations ?? []).join('\n'), skipSources: c.skipSources ?? [] })
+    if (c) setF({ intervalHours: c.intervalHours ?? 3, minMatch: c.minMatch ?? 70, paused: !!c.paused, excludeContract: c.excludeContract !== false, titles: (c.titles ?? []).join('\n'), locations: (c.locations ?? []).join('\n'), skipSources: c.skipSources ?? [], ai: c.ai ?? '' })
   }, [data])
   if (error || !data) return null // feature is off on this server (or still loading)
   const lines = (t: string) => t.split('\n').map((x) => x.trim()).filter(Boolean)
@@ -175,6 +176,13 @@ function SettingsCard() {
             <Input type="number" min={1} max={100} value={f.minMatch} onChange={(e) => setF({ ...f, minMatch: Number(e.target.value) })} required />
           </label>
         </div>
+        <label className="block text-sm text-zinc-400">AI that scores jobs and writes resumes
+          <select value={f.ai} onChange={(e) => setF({ ...f, ai: e.target.value })} className="mt-1 h-10 w-full rounded-2xl border border-white/10 bg-zinc-900 px-3 text-sm text-zinc-100">
+            <option value="">Claude (Haiku scores, Sonnet writes)</option>
+            <option value="us-1" disabled={us1 !== 'ok' && data.config.ai !== 'us-1'}>UniSense-1 (free, on your PC{us1 === 'ok' ? '' : ': offline'})</option>
+          </select>
+          {f.ai === 'us-1' && <span className="mt-1 block text-xs text-zinc-500">Much slower: a search can take an hour or more. If your PC is off, Claude does the work instead.</span>}
+        </label>
         <label className="block text-sm text-zinc-400">Job titles (one per line)
           <textarea value={f.titles} onChange={(e) => setF({ ...f, titles: e.target.value })} rows={3} className="mt-1 w-full rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-sm text-zinc-100 outline-none focus:border-violet-400/60" />
         </label>

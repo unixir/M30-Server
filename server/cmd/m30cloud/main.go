@@ -104,9 +104,9 @@ func main() {
 	ph.Routes(mux, noGuest)
 	md.Routes(mux, au.Require)
 	acc.Routes(mux, au.Require)
-	(&jobhunter.Service{Dir: os.Getenv("M30_JOBHUNTER_DIR")}).Routes(mux, au.Require) // admin panel for the job hunter daemon, off if unset
+	(&jobhunter.Service{Dir: os.Getenv("M30_JOBHUNTER_DIR"), US1: os.Getenv("M30_LOCALAI_URL")}).Routes(mux, au.Require) // admin panel for the job hunter daemon, off if unset
 	tm.Routes(mux, noGuest)
-	st := &stocks.Service{DB: db, Work: filepath.Join(data, "stocks-work"), JobHunterDir: os.Getenv("M30_JOBHUNTER_DIR")} // admin-only stock analyst
+	st := &stocks.Service{DB: db, Work: filepath.Join(data, "stocks-work"), JobHunterDir: os.Getenv("M30_JOBHUNTER_DIR"), US1: os.Getenv("M30_LOCALAI_URL")} // admin-only stock analyst
 	st.Routes(mux, au.Require)
 	// Home AI: chat with the LLM on the owner's PC, relayed over the home Wi-Fi (admin-only, off if unset)
 	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC")}).Routes(mux, au.Require)

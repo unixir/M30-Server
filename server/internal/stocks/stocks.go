@@ -27,12 +27,14 @@ import (
 
 	"m30cloud/internal/auth"
 	"m30cloud/internal/httpx"
+	"m30cloud/internal/localai"
 )
 
 type Service struct {
 	DB           *sql.DB
 	Work         string // empty folder the Claude CLI runs in (no project files get picked up)
 	JobHunterDir string // its .env holds CLAUDE_CODE_OAUTH_TOKEN; read on every call, so a renewed token needs no restart
+	US1          string // UniSense-1 (llama-server on the owner's PC); used when the model setting is "us-1"
 
 	mu         sync.Mutex
 	running    bool
@@ -407,7 +409,11 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !models[in.Model] {
-		httpx.Error(w, 400, "model must be haiku, sonnet or opus")
+		httpx.Error(w, 400, "model must be haiku, sonnet, opus or us-1")
+		return
+	}
+	if in.Model == localai.Model && in.Model != s.setting("stocks_model") && !localai.Up(r.Context(), s.US1) {
+		httpx.Error(w, http.StatusConflict, "UniSense-1 is offline: start it on your PC first")
 		return
 	}
 	if in.Effort == "" {
@@ -817,6 +823,14 @@ type Image struct {
 // askWith is ask with screenshots. They go inside the prompt as image blocks (stream-json input), so Claude
 // never needs a file-reading tool that could also reach other files on the phone.
 func (s *Service) askWith(ctx context.Context, system, prompt, tools string, timeout time.Duration, imgs []Image) (string, int, int, error) {
+	model := s.setting("stocks_model")
+	if model == localai.Model {
+		if localai.Up(ctx, s.US1) {
+			return s.askUS1(ctx, system, prompt, tools, imgs)
+		}
+		log.Printf("stocks: UniSense-1 is offline, asking Claude Haiku instead")
+		model = "haiku"
+	}
 	token := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")
 	if b, err := os.ReadFile(filepath.Join(s.JobHunterDir, ".env")); err == nil && s.JobHunterDir != "" {
 		for _, l := range strings.Split(string(b), "\n") {
@@ -837,7 +851,7 @@ func (s *Service) askWith(ctx context.Context, system, prompt, tools string, tim
 	if err := os.MkdirAll(s.Work, 0o755); err != nil {
 		return "", 0, 0, err
 	}
-	args := cliArgs(s.setting("stocks_model"), s.setting("stocks_effort"), system, tools)
+	args := cliArgs(model, s.setting("stocks_effort"), system, tools)
 	stdin := prompt
 	if len(imgs) > 0 {
 		args[2] = "stream-json" // the --output-format value; stream-json input requires it
@@ -889,7 +903,24 @@ func (s *Service) askWith(ctx context.Context, system, prompt, tools string, tim
 	return r.Result, in, r.U.Output, nil
 }
 
-var models = map[string]bool{"haiku": true, "sonnet": true, "opus": true}
+// askUS1 asks UniSense-1 on the owner's PC. It reads prompts slowly (a few tokens a second on that PC's CPU),
+// so it gets a long time limit; it has no web search, so it is told to work from the prompt alone.
+func (s *Service) askUS1(ctx context.Context, system, prompt, tools string, imgs []Image) (string, int, int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
+	defer cancel()
+	if tools != "" {
+		system += "\n\nYou cannot search the web or open links: answer from the information in this message, and say when you would need fresher data."
+	}
+	urls := make([]string, len(imgs))
+	for i, im := range imgs {
+		urls[i] = "data:" + im.Type + ";base64," + im.Data
+	}
+	a, in, out, err := localai.Ask(ctx, s.US1, system, prompt, urls)
+	log.Printf("stocks: UniSense-1 read %d tokens, wrote %d", in, out)
+	return a, in, out, err
+}
+
+var models = map[string]bool{"haiku": true, "sonnet": true, "opus": true, localai.Model: true}
 var efforts = map[string]bool{"off": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true}
 
 // cliArgs builds the claude command line. User settings and hooks are never loaded (they add tokens). Effort "off"

@@ -164,3 +164,19 @@ export const shrink = (f: File, max = 1568) => new Promise<{ type: string; data:
   img.onerror = () => { URL.revokeObjectURL(src); fail(new Error(`${f.name} is not an image`)) }
   img.src = src
 })
+
+/** UniSense-1 (US-1), the LLM on the owner's PC: 'none' when this server has it turned off (404). Admins only. */
+export type US1 = 'checking' | 'ok' | 'loading' | 'off' | 'none'
+export function useUS1(enabled = true): US1 {
+  const [h, setH] = useState<US1>('checking')
+  useEffect(() => {
+    if (!enabled) return
+    const check = () => fetch('/api/localai/health', { credentials: 'same-origin' })
+      .then((r) => setH(r.ok ? 'ok' : r.status === 503 ? 'loading' : r.status === 404 ? 'none' : 'off'))
+      .catch(() => setH('off'))
+    check()
+    const t = setInterval(check, 15000)
+    return () => clearInterval(t)
+  }, [enabled])
+  return h
+}

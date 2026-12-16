@@ -2,8 +2,8 @@ import { Bot, FileText, Paperclip, Plus, Send, Square, Trash2, X } from 'lucide-
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
-import { Button, Card, cx, Empty, IconButton, PageHeader, Spinner, toast } from '../components/ui'
-import { api, shrink, useApi } from '../lib/api'
+import { Button, Card, cx, Empty, IconButton, PageHeader, Spinner, toast, US1Badge } from '../components/ui'
+import { api, shrink, useApi, useUS1 } from '../lib/api'
 
 // Chat with the LLM on the owner's PC. The server relays /api/localai/* to llama-server over the home Wi-Fi;
 // chats are kept in this browser only. Attached files are read here: text and PDFs become text in the message,
@@ -12,7 +12,6 @@ type Attach = { name: string; text?: string; url?: string } // text: file conten
 // A 'summary' message stands in for the n older messages that compaction replaced; it is always first.
 type Msg = { role: 'user' | 'assistant' | 'summary'; content: string; attach?: Attach[]; think?: string; stats?: string; error?: string; n?: number }
 type Chat = { id: string; title: string; msgs: Msg[] }
-type Health = 'checking' | 'ok' | 'loading' | 'off'
 
 const KEY = 'homeai.chats'
 const load = (): Chat[] => { try { return JSON.parse(localStorage.getItem(KEY) || '[]') } catch { return [] } }
@@ -88,7 +87,7 @@ export default function HomeAI() {
   const [cur, setCur] = useState<string | null>(() => load()[0]?.id ?? null)
   const [q, setQ] = useState('')
   const [busy, setBusy] = useState(false)
-  const [health, setHealth] = useState<Health>('checking')
+  const health = useUS1(user.admin)
   const [model, setModel] = useState('')
   const [vision, setVision] = useState(false)
   const [ctx, setCtx] = useState(8192) // the model's memory in tokens, from the PC's settings
@@ -104,24 +103,14 @@ export default function HomeAI() {
     try { localStorage.setItem(KEY, JSON.stringify(chats)) } catch { toast('Chats are too big to save in this browser: delete some old ones', 'err') }
   }, [chats])
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [chat?.msgs])
-  useEffect(() => {
-    if (!user.admin) return
-    const check = async () => {
-      const r = await fetch('/api/localai/health', { credentials: 'same-origin' }).catch(() => null)
-      const h: Health = r?.ok ? 'ok' : r?.status === 503 ? 'loading' : 'off'
-      setHealth(h)
-      if (h === 'ok') {
-        api<{ data: { id: string }[] }>('/api/localai/v1/models').then((m) => setModel((m.data[0]?.id ?? '').split(/[\\/]/).pop()!.replace(/\.gguf$/, '').replace(/-\d+-of-\d+$/, ''))).catch(() => {})
-        api<{ modalities?: { vision?: boolean }; default_generation_settings?: { n_ctx?: number } }>('/api/localai/props').then((p) => {
-          setVision(!!p.modalities?.vision)
-          if (p.default_generation_settings?.n_ctx) setCtx(p.default_generation_settings.n_ctx)
-        }).catch(() => {})
-      }
-    }
-    check()
-    const t = setInterval(check, 15000)
-    return () => clearInterval(t)
-  }, [user.admin])
+  useEffect(() => { // what's loaded on the PC: model file, vision add-on, memory size
+    if (health !== 'ok') return
+    api<{ data: { id: string }[] }>('/api/localai/v1/models').then((m) => setModel((m.data[0]?.id ?? '').split(/[\\/]/).pop()!.replace(/\.gguf$/, '').replace(/-\d+-of-\d+$/, ''))).catch(() => {})
+    api<{ modalities?: { vision?: boolean }; default_generation_settings?: { n_ctx?: number } }>('/api/localai/props').then((p) => {
+      setVision(!!p.modalities?.vision)
+      if (p.default_generation_settings?.n_ctx) setCtx(p.default_generation_settings.n_ctx)
+    }).catch(() => {})
+  }, [health])
 
   if (!user.admin) return <Navigate to="/" replace />
 
@@ -213,8 +202,8 @@ export default function HomeAI() {
   const pc = info?.pc ?? 'your PC'
   return (
     <div>
-      <PageHeader title="Home AI" subtitle={<>Your own local server: <b className="text-zinc-200">{model || 'the LLM'}</b> runs on <b className="text-zinc-200">{pc}</b>, relayed by this M30 over your home Wi-Fi. Nothing goes to the cloud.</>}>
-        <Status h={health} />
+      <PageHeader title="UniSense-1" subtitle={<>Your own local AI, US-1{model && <> ({model})</>}, runs on <b className="text-zinc-200">{pc}</b>, relayed by this M30 over your home Wi-Fi. Nothing goes to the cloud.</>}>
+        <US1Badge h={health} />
         <Button icon={<Plus className="size-4" />} onClick={() => setCur(null)}>New chat</Button>
       </PageHeader>
       <div className="grid gap-4 md:grid-cols-[15rem_1fr]">
@@ -240,7 +229,7 @@ export default function HomeAI() {
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
             {!chat ? (
               <Empty icon={<Bot className="size-8" />} title="Chat with your own AI">
-                Runs entirely on {pc}. Long answers take a while: this is a big model on a small GPU. The PC has to be on with Home AI started.
+                Runs entirely on {pc}. Long answers take a while: this is a big model on a small GPU. The PC has to be on with UniSense-1 started.
               </Empty>
             ) : chat.msgs.map((m, i) => m.role === 'summary' ? (
               <details key={i} className="rounded-2xl border border-dashed border-white/15 px-4 py-2 text-xs text-zinc-400">
@@ -254,7 +243,7 @@ export default function HomeAI() {
               </div>
             ) : (
               <div key={i} className="text-sm leading-relaxed text-zinc-200">
-                <div className="mb-1 flex items-center gap-1.5 text-xs text-zinc-500"><Bot className="size-3.5" />Home AI · on {pc}</div>
+                <div className="mb-1 flex items-center gap-1.5 text-xs text-zinc-500"><Bot className="size-3.5" />UniSense-1 · on {pc}</div>
                 {m.think && <details className="mb-2 text-xs text-zinc-500"><summary className="cursor-pointer">Thinking</summary><div className="mt-1 whitespace-pre-wrap">{m.think}</div></details>}
                 {m.content ? <Md text={m.content} /> : !m.error && busy && i === chat.msgs.length - 1 && <span className="flex items-center gap-2 text-zinc-400"><Spinner className="size-4" />{phase === 'compacting' ? 'Chat is full: compacting older messages first…' : m.think ? 'Thinking…' : 'Waiting for your PC…'}</span>}
                 {m.error && <p className="mt-1 text-rose-300">{m.error}</p>}
@@ -306,11 +295,6 @@ function Chips({ list, onRemove }: { list: Attach[]; onRemove?: (i: number) => v
       {onRemove && <button type="button" aria-label={`Remove ${a.name}`} onClick={() => onRemove(i)} className="absolute -right-1.5 -top-1.5 grid size-5 cursor-pointer place-items-center rounded-full bg-zinc-800 text-zinc-200 hover:bg-rose-500"><X className="size-3" /></button>}
     </span>
   ))}</>
-}
-
-function Status({ h }: { h: Health }) {
-  const [dot, text] = { checking: ['bg-zinc-500', 'Checking PC…'], ok: ['bg-emerald-400', 'PC online'], loading: ['bg-amber-400', 'Model loading'], off: ['bg-rose-400', 'PC offline'] }[h]
-  return <span className="flex items-center gap-2 rounded-2xl bg-white/[0.06] px-3 py-2 text-sm text-zinc-300"><span className={cx('size-2 rounded-full', dot)} />{text}</span>
 }
 
 // Just enough markdown for chat answers: ``` blocks, `code` and **bold**. No HTML is ever injected.

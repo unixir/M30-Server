@@ -1,10 +1,10 @@
 import { motion } from 'motion/react'
-import { Briefcase, BatteryCharging, BatteryMedium, Cpu, Film, HardDrive, Image, Magnet, MemoryStick, Thermometer, Timer, Upload } from 'lucide-react'
+import { Bot, Briefcase, BatteryCharging, BatteryMedium, Cpu, Film, HardDrive, Image, Magnet, MemoryStick, Thermometer, Timer, Upload } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useUser } from '../App'
-import { Card, cx, Progress } from '../components/ui'
-import { bytes, duration, useApi, type SystemInfo, type Torrent } from '../lib/api'
+import { Card, cx, Progress, US1Badge } from '../components/ui'
+import { bytes, duration, useApi, useUS1, type SystemInfo, type Torrent } from '../lib/api'
 
 function Ring({ value, children, warn }: { value: number; children: ReactNode; warn?: boolean }) {
   const r = 42, c = 2 * Math.PI * r
@@ -40,6 +40,7 @@ export default function Dashboard() {
   const { user } = useUser()
   const { data: s } = useApi<SystemInfo>('/api/system', 5000)
   const { data: torrents } = useApi<Torrent[]>('/api/torrents', 3000)
+  const us1 = useUS1(user.admin)
   const hour = new Date().getHours()
   const greeting = hour < 5 ? 'Up late' : hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'
   const used = s ? s.diskTotal - s.diskFree : 0
@@ -52,6 +53,14 @@ export default function Dashboard() {
         <h1 className="text-3xl font-bold tracking-tight md:text-4xl">{greeting}, <span className="text-gradient">{user.name}</span></h1>
         <p className="mt-1 text-sm text-zinc-400">{s ? <>Server <b className="text-zinc-300">{s.hostname}</b> has been up for {duration(s.uptime)}</> : 'Connecting to your server…'}</p>
       </div>
+
+      {user.admin && (
+        <Link to="/ai" className="mb-4 flex items-center gap-4 rounded-3xl border border-white/10 bg-white/[0.04] p-5 transition hover:border-violet-400/40">
+          <div className="rounded-2xl bg-white/10 p-3"><Bot className="size-6 text-cyan-200" /></div>
+          <div className="min-w-0 flex-1"><div className="font-semibold">UniSense-1</div><div className="text-sm text-zinc-400">{{ ok: 'Your own AI is ready: chat with it, or pick it in Stocks and Job Hunter', loading: 'Your PC is loading the model, it takes a minute or two', off: 'Your PC is off or US-1 isn’t started: the apps use Claude meanwhile', checking: 'Checking your PC…', none: 'Not set up on this server' }[us1]}</div></div>
+          <US1Badge h={us1} />
+        </Link>
+      )}
 
       {user.admin && (
         <Link to="/jobs" className="mb-4 flex items-center gap-4 rounded-3xl border border-white/10 bg-gradient-to-r from-violet-500/20 to-cyan-500/10 p-5 transition hover:border-violet-400/40">

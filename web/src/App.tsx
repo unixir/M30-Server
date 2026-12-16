@@ -26,7 +26,7 @@ const NAV = [
   { to: '/torrents', label: 'Torrents', icon: Magnet },
   { to: '/jobs', label: 'Job Hunter', icon: Briefcase, admin: true },
   { to: '/stocks', label: 'Stocks', icon: TrendingUp, admin: true },
-  { to: '/ai', label: 'Home AI', icon: Bot, admin: true },
+  { to: '/ai', label: 'UniSense-1', icon: Bot, admin: true },
   { to: '/settings', label: 'Settings', icon: Cog },
 ]
 

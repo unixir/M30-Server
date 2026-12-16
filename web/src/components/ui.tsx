@@ -1,3 +1,4 @@
+import type { US1 } from '../lib/api'
 import { AnimatePresence, motion } from 'motion/react'
 import { Loader2, X } from 'lucide-react'
 import { useEffect, useState, useSyncExternalStore, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
@@ -167,4 +168,10 @@ export async function copy(text: string, what = 'Copied') {
   } catch {
     window.prompt('Copy this:', text) // clipboard API needs HTTPS; fall back on plain HTTP
   }
+}
+
+/** UniSense-1's availability as a small pill. */
+export function US1Badge({ h }: { h: US1 }) {
+  const [dot, text] = { checking: ['bg-zinc-500', 'Checking US-1…'], ok: ['bg-emerald-400', 'US-1 online'], loading: ['bg-amber-400', 'US-1 loading'], off: ['bg-rose-400', 'US-1 offline'], none: ['bg-zinc-600', 'US-1 not set up'] }[h]
+  return <span className="flex w-fit items-center gap-2 rounded-2xl bg-white/[0.06] px-3 py-2 text-sm text-zinc-300"><span className={cx('size-2 rounded-full', dot)} />{text}</span>
 }
