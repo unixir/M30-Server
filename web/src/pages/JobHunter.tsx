@@ -1,11 +1,11 @@
-import { Briefcase, ClipboardPaste, Download, ExternalLink, FileText, Mail, Mailbox, Play, Plus } from 'lucide-react'
+import { Archive, ArchiveRestore, Briefcase, ClipboardPaste, Download, ExternalLink, FileText, Mail, Mailbox, Play, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, Card, Empty, Input, Modal, PageHeader, toast } from '../components/ui'
 import { api, bytes, fileUrl, useApi, useUS1, type Entry } from '../lib/api'
 
-type Job = { ID: string; Source: string; Title: string; Company: string; Location: string; URL: string; Status: string; Match: number; ApplyEmail: string; RemoteIntl: boolean; Folder: string; Seen: string; Reason: string; MakeErr: string; Pending: string[] | null; Stage?: string; StageAt?: string }
+type Job = { ID: string; Source: string; Title: string; Company: string; Location: string; URL: string; Status: string; Match: number; ApplyEmail: string; RemoteIntl: boolean; Folder: string; Seen: string; Reason: string; MakeErr: string; Pending: string[] | null; Stage?: string; StageAt?: string; Stashed?: boolean }
 
 export default function JobHunter() {
   const { user } = useUser()
@@ -34,11 +34,17 @@ function JobsList() {
   const open = data?.find((j) => j.ID === openId)
   const setOpen = (j?: Job) => setOpenId(j?.ID)
   const [adding, setAdding] = useState(false)
-  const [show, setShow] = useState(() => localStorage.getItem('jh.show') ?? 'all')
+  const [picked, setPicked] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('jh.picked') ?? '[]') } catch { return [] } })
+  const [stashView, setStashView] = useState(false) // the stash is a separate view of the same list
   const [sortBy, setSortBy] = useState(() => localStorage.getItem('jh.sort') ?? 'best')
-  useEffect(() => { localStorage.setItem('jh.show', show); localStorage.setItem('jh.sort', sortBy) }, [show, sortBy])
-  const list = (data ?? []).filter((j) => show === 'all' || (show === 'active' ? !['rejected', 'skipped'].includes(j.Stage ?? '') : (j.Stage ?? '') === show))
+  useEffect(() => { localStorage.setItem('jh.picked', JSON.stringify(picked)); localStorage.setItem('jh.sort', sortBy) }, [picked, sortBy])
+  const bin = (data ?? []).filter((j) => !!j.Stashed === stashView)
+  const list = bin.filter((j) => !picked.length || picked.includes(j.Stage ?? ''))
   if (sortBy !== 'best') list.sort(SORTS.find((s) => s.id === sortBy)!.cmp) // 'best' keeps the server's order
+  const toggle = (id: string) => setPicked(picked.includes(id) ? picked.filter((p) => p !== id) : [...picked, id])
+  const notInterested = bin.filter((j) => j.Stage === 'skipped')
+  const stashed = data?.filter((j) => j.Stashed).length ?? 0
+  const chip = (on: boolean, cls: string) => 'rounded-full px-3 py-1 text-xs transition ' + (on ? cls + ' ring-1 ring-current' : 'bg-white/[0.04] text-zinc-400 hover:bg-white/10')
   return (
     <Card className="p-6">
       <h2 className="mb-4 flex items-center gap-2 font-semibold"><span className="rounded-xl bg-violet-500/15 p-1.5 text-violet-300"><Mailbox className="size-4" /></span>Jobs found{data ? ` (${data.length})` : ''}
@@ -47,21 +53,28 @@ function JobsList() {
       {!data?.length ? (
         <Empty icon={<Briefcase className="size-8" />} title="Nothing yet">Matches appear here after the first search. Use “Run now” on the left, or add a job you found yourself.</Empty>
       ) : (<>
-        <div className="mb-3 flex flex-wrap gap-2 text-sm">
-          <label className="flex items-center gap-2 text-zinc-400">Status
-            <select value={show} onChange={(e) => setShow(e.target.value)} className={SELECT}>
-              <option value="all">All ({data.length})</option>
-              <option value="active">Still open (hide rejected, not interested)</option>
-              {STAGES.map((s) => <option key={s.id} value={s.id}>{s.label} ({data.filter((j) => (j.Stage ?? '') === s.id).length})</option>)}
-            </select>
-          </label>
-          <label className="flex items-center gap-2 text-zinc-400">Sort by
+        <div className="mb-2 flex flex-wrap gap-1.5" role="group" aria-label="Show jobs with status">
+          <button type="button" aria-pressed={!picked.length} onClick={() => setPicked([])} className={chip(!picked.length, 'bg-white/15 text-zinc-100')}>All ({bin.length})</button>
+          {STAGES.map((s) => {
+            const n = bin.filter((j) => (j.Stage ?? '') === s.id).length
+            return <button key={s.id} type="button" aria-pressed={picked.includes(s.id)} onClick={() => toggle(s.id)} className={chip(picked.includes(s.id), s.chip)}>{s.label} ({n})</button>
+          })}
+          <button type="button" aria-pressed={stashView} onClick={() => setStashView(!stashView)} className={chip(stashView, 'bg-zinc-500/30 text-zinc-100') + ' inline-flex items-center gap-1'}>
+            <Archive className="size-3" />Stashed ({stashed})
+          </button>
+        </div>
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+          {!stashView && notInterested.length > 0 && (
+            <Button icon={<Archive className="size-4" />} onClick={() => stash(notInterested.map((j) => j.ID), true, reload)}>Stash {notInterested.length} not interested</Button>
+          )}
+          {stashView && <span className="text-xs text-zinc-500">Stashed jobs are hidden from the list, not deleted. Open one to restore it.</span>}
+          <label className="ml-auto flex items-center gap-2 text-zinc-400">Sort by
             <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} className={SELECT}>
               {SORTS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
             </select>
           </label>
         </div>
-        {!list.length && <p className="py-6 text-center text-sm text-zinc-500">No jobs with this status.</p>}
+        {!list.length && <p className="py-6 text-center text-sm text-zinc-500">{stashView && !stashed ? 'Nothing stashed.' : 'No jobs with these statuses.'}</p>}
         <ul className="max-h-[36rem] space-y-2 overflow-auto">
           {list.map((j) => (
             <li key={j.ID} onClick={() => setOpen(j)} className={'cursor-pointer rounded-2xl border-l-4 p-3 text-sm ' + stageOf(j).card}>
@@ -378,16 +391,20 @@ const stageOf = (j: Job) => STAGES.find((s) => s.id === (j.Stage ?? '')) ?? STAG
 function StagePicker({ j, reload }: { j: Job; reload: () => void }) {
   const [busy, setBusy] = useState(false)
   if (j.Status === 'adding') return null // not in the hunter's list yet
-  const set = async (stage: string) => {
+  const set = async (body: { Stage?: string; Stashed?: boolean }) => {
     setBusy(true)
-    try { await api('/api/jobhunter/stage', { method: 'PUT', body: { ID: j.ID, Stage: stage } }); reload() } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false) }
+    try { await api('/api/jobhunter/stage', { method: 'PUT', body: { IDs: [j.ID], ...body } }); reload() } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false) }
   }
   return (
     <div className="space-y-1.5">
-      <div className="text-zinc-500">Your application</div>
+      <div className="flex items-center text-zinc-500">Your application
+        <button type="button" disabled={busy} onClick={() => set({ Stashed: !j.Stashed })} className="ml-auto inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-zinc-400 hover:bg-white/10 hover:text-zinc-200 disabled:opacity-50">
+          {j.Stashed ? <><ArchiveRestore className="size-3.5" />Restore to the list</> : <><Archive className="size-3.5" />Stash (hide from the list)</>}
+        </button>
+      </div>
       <div className="flex flex-wrap gap-1.5" role="group" aria-label="Application status">
         {STAGES.map((s) => (
-          <button key={s.id} type="button" disabled={busy} aria-pressed={stageOf(j).id === s.id} onClick={() => set(s.id)}
+          <button key={s.id} type="button" disabled={busy} aria-pressed={stageOf(j).id === s.id} onClick={() => set({ Stage: s.id })}
             className={'rounded-full px-3 py-1 text-xs transition disabled:opacity-50 ' + (stageOf(j).id === s.id ? s.chip + ' ring-1 ring-current' : 'bg-white/[0.04] text-zinc-400 hover:bg-white/10')}>
             {s.label}
           </button>
@@ -407,3 +424,8 @@ const SORTS: { id: string; label: string; cmp: (a: Job, b: Job) => number }[] = 
   { id: 'stage', label: 'Status', cmp: (a, b) => STAGES.findIndex((s) => s.id === (a.Stage ?? '')) - STAGES.findIndex((s) => s.id === (b.Stage ?? '')) },
   { id: 'company', label: 'Company A–Z', cmp: (a, b) => a.Company.localeCompare(b.Company) },
 ]
+
+// stash hides jobs from the list (or brings them back); nothing is deleted.
+async function stash(ids: string[], on: boolean, reload: () => void) {
+  try { await api('/api/jobhunter/stage', { method: 'PUT', body: { IDs: ids, Stashed: on } }); toast(on ? `Stashed ${ids.length}` : 'Restored'); reload() } catch (e) { toast((e as Error).message, 'err') }
+}

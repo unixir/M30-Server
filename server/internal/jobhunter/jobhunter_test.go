@@ -275,13 +275,13 @@ func TestAddJobByLink(t *testing.T) {
 func TestStage(t *testing.T) {
 	_, h, dir := setup(t)
 	_ = os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"Jobs":{"m:1":{"ID":"m:1","Status":"match","Match":90}}}`), 0o644)
-	if rr := do(h, false, "PUT", "/api/jobhunter/stage", `{"ID":"m:1","Stage":"applied"}`); rr.Code != 403 {
+	if rr := do(h, false, "PUT", "/api/jobhunter/stage", `{"IDs":["m:1"],"Stage":"applied"}`); rr.Code != 403 {
 		t.Fatalf("non-admin: %d", rr.Code)
 	}
-	if rr := do(h, true, "PUT", "/api/jobhunter/stage", `{"ID":"m:1","Stage":"hired!"}`); rr.Code != 400 {
+	if rr := do(h, true, "PUT", "/api/jobhunter/stage", `{"IDs":["m:1"],"Stage":"hired!"}`); rr.Code != 400 {
 		t.Fatalf("bad stage: %d", rr.Code)
 	}
-	if rr := do(h, true, "PUT", "/api/jobhunter/stage", `{"ID":"nope","Stage":"applied"}`); rr.Code != 404 {
+	if rr := do(h, true, "PUT", "/api/jobhunter/stage", `{"IDs":["nope"],"Stage":"applied"}`); rr.Code != 404 {
 		t.Fatalf("unknown job: %d", rr.Code)
 	}
 	list := func() jobView {
@@ -289,14 +289,33 @@ func TestStage(t *testing.T) {
 		_ = json.Unmarshal(do(h, true, "GET", "/api/jobhunter/jobs", "").Body.Bytes(), &got)
 		return got[0]
 	}
-	if rr := do(h, true, "PUT", "/api/jobhunter/stage", `{"ID":"m:1","Stage":"interview"}`); rr.Code != 204 {
+	if rr := do(h, true, "PUT", "/api/jobhunter/stage", `{"IDs":["m:1"],"Stage":"interview"}`); rr.Code != 204 {
 		t.Fatalf("set: %d %s", rr.Code, rr.Body)
 	}
 	if j := list(); j.Stage != "interview" || j.StageAt.IsZero() {
 		t.Fatalf("after set: %+v", j)
 	}
-	do(h, true, "PUT", "/api/jobhunter/stage", `{"ID":"m:1","Stage":""}`)
+	do(h, true, "PUT", "/api/jobhunter/stage", `{"IDs":["m:1"],"Stage":""}`)
 	if j := list(); j.Stage != "" {
 		t.Fatalf("after clear: %+v", j)
+	}
+	// Stash keeps the status and survives a status change; restoring an untouched job leaves no entry.
+	do(h, true, "PUT", "/api/jobhunter/stage", `{"IDs":["m:1"],"Stage":"skipped"}`)
+	if rr := do(h, true, "PUT", "/api/jobhunter/stage", `{"IDs":["m:1"],"Stashed":true}`); rr.Code != 204 {
+		t.Fatalf("stash: %d", rr.Code)
+	}
+	if j := list(); !j.Stashed || j.Stage != "skipped" {
+		t.Fatalf("after stash: %+v", j)
+	}
+	do(h, true, "PUT", "/api/jobhunter/stage", `{"IDs":["m:1"],"Stage":""}`)
+	if j := list(); !j.Stashed {
+		t.Fatalf("status change unstashed it: %+v", j)
+	}
+	do(h, true, "PUT", "/api/jobhunter/stage", `{"IDs":["m:1"],"Stashed":false}`)
+	if b, _ := os.ReadFile(filepath.Join(dir, "stages.json")); string(b) != "{}" {
+		t.Fatalf("stages.json = %s", b)
+	}
+	if rr := do(h, true, "PUT", "/api/jobhunter/stage", `{"IDs":[],"Stashed":true}`); rr.Code != 400 {
+		t.Fatalf("no ids: %d", rr.Code)
 	}
 }

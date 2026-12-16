@@ -254,6 +254,7 @@ type jobView struct {
 	Pending    []string // "resume" / "cover" requests the daemon has not picked up or finished yet
 	Stage      string   // where the owner's application is (stageNames); kept in stages.json, which the daemon never touches
 	StageAt    time.Time
+	Stashed    bool
 }
 
 func (s *Service) state() map[string]jobView {
@@ -289,10 +290,13 @@ func (s *Service) jobs(w http.ResponseWriter, _ *http.Request) {
 	stages := s.stages()
 	for i := range out {
 		if g, ok := stages[out[i].ID]; ok {
-			out[i].Stage, out[i].StageAt = g.Stage, g.At
+			out[i].Stage, out[i].StageAt, out[i].Stashed = g.Stage, g.At, g.Stashed
 		}
 	}
 	sort.SliceStable(out, func(i, k int) bool {
+		if out[i].Stashed != out[k].Stashed {
+			return out[k].Stashed // stashed last, so they never push live jobs past the cap
+		}
 		if a, b := out[i].Status == "adding" || out[i].Status == "needtext", out[k].Status == "adding" || out[k].Status == "needtext"; a != b {
 			return a // yours to act on first
 		}
@@ -310,8 +314,9 @@ var kinds = []string{"resume", "cover"}
 var stageNames = []string{"applied", "heard", "interview", "offer", "rejected", "skipped"}
 
 type stage struct {
-	Stage string
-	At    time.Time
+	Stage   string
+	At      time.Time
+	Stashed bool `json:",omitempty"` // hidden from the list until restored; nothing is deleted
 }
 
 var stageMu sync.Mutex
@@ -324,27 +329,48 @@ func (s *Service) stages() map[string]stage {
 	return m
 }
 
-// setStage records how the owner's application for one job is going; Stage "" takes it back to not applied.
+// setStage records how the owner's applications are going (Stage "" = not applied) and/or stashes or restores
+// jobs, for one or many IDs at once; a field left out is left as it is.
 func (s *Service) setStage(w http.ResponseWriter, r *http.Request) {
-	var in struct{ ID, Stage string }
+	var in struct {
+		IDs     []string
+		Stage   *string
+		Stashed *bool
+	}
 	if !httpx.Read(w, r, &in) {
 		return
 	}
-	if in.Stage != "" && !slices.Contains(stageNames, in.Stage) {
+	if in.Stage != nil && *in.Stage != "" && !slices.Contains(stageNames, *in.Stage) {
 		httpx.Error(w, 400, "unknown stage")
 		return
 	}
-	if _, ok := s.state()[in.ID]; !ok {
-		httpx.Error(w, 404, "no such job")
+	if len(in.IDs) == 0 || len(in.IDs) > 500 {
+		httpx.Error(w, 400, "1 to 500 jobs")
 		return
+	}
+	st := s.state()
+	for _, id := range in.IDs {
+		if _, ok := st[id]; !ok {
+			httpx.Error(w, 404, "no such job")
+			return
+		}
 	}
 	stageMu.Lock()
 	defer stageMu.Unlock()
 	m := s.stages()
-	if in.Stage == "" {
-		delete(m, in.ID)
-	} else {
-		m[in.ID] = stage{in.Stage, time.Now().UTC()}
+	for _, id := range in.IDs {
+		e := m[id]
+		if in.Stage != nil {
+			e.Stage, e.At = *in.Stage, time.Now().UTC()
+		}
+		if in.Stashed != nil {
+			e.Stashed = *in.Stashed
+		}
+		if e.Stage == "" && !e.Stashed {
+			delete(m, id)
+		} else {
+			m[id] = e
+		}
 	}
 	b, _ := json.Marshal(m)
 	p := filepath.Join(s.Dir, "stages.json")
