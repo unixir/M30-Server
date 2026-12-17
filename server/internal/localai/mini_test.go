@@ -46,6 +46,12 @@ func TestMiniPower(t *testing.T) {
 		t.Fatalf("off: sent %v", sent)
 	}
 
+	// The stopped model lingers as a zombie while the launcher is paused: that is not running.
+	fakeProc(t, proc, "41", "llama-server", "", "Z", "0")
+	if s := m.Status(); s.Running {
+		t.Fatalf("a zombie counted as running: %+v", s)
+	}
+
 	// Switched on: the flag is written and the paused launcher resumes (it starts the model itself).
 	sent = nil
 	fakeProc(t, proc, "40", "sh", "sh\x00/data/adb/m30-mini.sh\x00", "T", "900")

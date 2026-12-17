@@ -76,6 +76,10 @@ func (m *MiniPower) models() map[int]int64 {
 		if b, err := os.ReadFile(filepath.Join(dir, "comm")); err != nil || strings.TrimSpace(string(b)) != miniProc {
 			continue
 		}
+		// A stopped model stays a zombie (no memory) while its parent, the paused launcher, can't reap it.
+		if state(filepath.Join(dir, "stat")) == "Z" {
+			continue
+		}
 		out[pid] = 0
 		if b, err := os.ReadFile(filepath.Join(dir, "status")); err == nil {
 			for _, l := range strings.Split(string(b), "\n") {
@@ -103,14 +107,22 @@ func (m *MiniPower) loop() (pid int, paused bool, ok bool) {
 	if err != nil || !strings.Contains(string(cmd), "m30-mini") {
 		return 0, false, false
 	}
-	// /proc/<pid>/stat: "pid (comm) S ...": the state follows the last ')'. T = stopped.
-	if st, err := os.ReadFile(filepath.Join(m.proc(), strconv.Itoa(pid), "stat")); err == nil {
-		if i := strings.LastIndexByte(string(st), ')'); i >= 0 {
-			f := strings.Fields(string(st[i+1:]))
-			paused = len(f) > 0 && (f[0] == "T" || f[0] == "t")
+	st := state(filepath.Join(m.proc(), strconv.Itoa(pid), "stat"))
+	return pid, st == "T" || st == "t", true // T = stopped
+}
+
+// state reads a process's state letter from /proc/<pid>/stat ("pid (comm) S ...": it follows the last ')').
+func state(stat string) string {
+	b, err := os.ReadFile(stat)
+	if err != nil {
+		return ""
+	}
+	if i := strings.LastIndexByte(string(b), ')'); i >= 0 {
+		if f := strings.Fields(string(b[i+1:])); len(f) > 0 {
+			return f[0]
 		}
 	}
-	return pid, paused, true
+	return ""
 }
 
 // enforce makes the processes match the switch.
