@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httputil"
@@ -16,6 +17,7 @@ import (
 
 	"m30cloud/internal/auth"
 	"m30cloud/internal/httpx"
+	"m30cloud/internal/usage"
 )
 
 type Service struct {
@@ -30,7 +32,7 @@ type Service struct {
 
 // relay forwards only the endpoints the page needs under prefix; llama-server's admin endpoints (slots,
 // props writes) stay unreachable. While off() says so, it answers 409 instead (the page shows "switched off").
-func relay(mux *http.ServeMux, admin func(http.Handler) http.Handler, prefix, upstream, key, offline string, off func() bool) {
+func relay(mux *http.ServeMux, admin func(http.Handler) http.Handler, prefix, upstream, key, offline, model string, off func() bool) {
 	up, err := url.Parse(upstream)
 	if err != nil {
 		log.Printf("localai: bad upstream %q: %v", upstream, err)
@@ -38,6 +40,12 @@ func relay(mux *http.ServeMux, admin func(http.Handler) http.Handler, prefix, up
 	}
 	rp := httputil.NewSingleHostReverseProxy(up)
 	rp.FlushInterval = -1 // send each token to the browser as it arrives
+	rp.ModifyResponse = func(res *http.Response) error {
+		if res.StatusCode == http.StatusOK && strings.HasSuffix(res.Request.URL.Path, "/chat/completions") {
+			res.Body = &counted{ReadCloser: res.Body, model: model}
+		}
+		return nil
+	}
 	dir := rp.Director
 	rp.Director = func(r *http.Request) {
 		dir(r)
@@ -78,14 +86,14 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 			h.ServeHTTP(w, r)
 		}))
 	}
-	relay(mux, admin, "/api/localai", s.Upstream, "", "Your PC's LLM server isn't reachable. Is the PC on and UniSense-1 started?", nil)
+	relay(mux, admin, "/api/localai", s.Upstream, "", "Your PC's LLM server isn't reachable. Is the PC on and UniSense-1 started?", Model, nil)
 	if s.Mini != "" {
 		var off func() bool
 		if s.Power != nil {
 			off = func() bool { return !s.Power.On() }
 			s.Power.routes(mux, admin)
 		}
-		relay(mux, admin, "/api/localai/mini", s.Mini, s.MiniKey, "US-1 Mini isn't running on this phone right now", off)
+		relay(mux, admin, "/api/localai/mini", s.Mini, s.MiniKey, "US-1 Mini isn't running on this phone right now", Model+"-mini", off)
 	}
 	if s.Chats != nil {
 		s.Chats.routes(mux, admin)
@@ -164,5 +172,35 @@ func Ask(ctx context.Context, base, system, prompt string, imgs []string, maxTok
 	if res.StatusCode != 200 || len(r.Choices) == 0 {
 		return "", 0, 0, fmt.Errorf("us-1: HTTP %d: %s", res.StatusCode, r.Error.Message)
 	}
+	usage.Add(Model, r.Usage.In, r.Usage.Out)
 	return r.Choices[0].Message.Content, r.Usage.In, r.Usage.Out, nil
+}
+
+// counted passes a chat answer to the page unchanged and, when it is closed, records the tokens llama-server
+// reported in its last "timings" (streamed answers send them in the final event).
+type counted struct {
+	io.ReadCloser
+	model string
+	tail  []byte // the last few KB read
+}
+
+func (c *counted) Read(p []byte) (int, error) {
+	n, err := c.ReadCloser.Read(p)
+	if c.tail = append(c.tail, p[:n]...); len(c.tail) > 16<<10 {
+		c.tail = c.tail[len(c.tail)-8<<10:]
+	}
+	return n, err
+}
+
+func (c *counted) Close() error {
+	if i := bytes.LastIndex(c.tail, []byte(`"timings":`)); i >= 0 {
+		var t struct {
+			In  int `json:"prompt_n"`
+			Out int `json:"predicted_n"`
+		}
+		if json.NewDecoder(bytes.NewReader(c.tail[i+len(`"timings":`):])).Decode(&t) == nil {
+			usage.Add(c.model, t.In, t.Out)
+		}
+	}
+	return c.ReadCloser.Close()
 }

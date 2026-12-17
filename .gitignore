@@ -8,3 +8,7 @@ server/internal/webui/dist/*
 .env
 data/
 tools/
+server/internal/career/cscheck/*
+!server/internal/career/cscheck/.gitkeep
+server/cscheck/bin/
+server/cscheck/obj/

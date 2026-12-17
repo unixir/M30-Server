@@ -10,6 +10,8 @@ OUT=$(mktemp -d)
 win() { cygpath -m "$1" 2>/dev/null || echo "$1"; }   # adb.exe wants Windows paths
 
 (cd web && npm ci --silent && npm run build)        # writes server/internal/webui/dist, embedded in the binary
+# The career coach's C# checker, embedded too; without the .NET SDK the app says C# can't be checked.
+if command -v dotnet >/dev/null; then (cd server/cscheck && dotnet publish -c Release -o ../internal/career/cscheck --nologo -v q); else echo "No .NET SDK: building without the C# checker"; fi
 (cd server && go test ./... && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$(win "$OUT")/m30cloud" ./cmd/m30cloud)
 
 adb push "$(win "$OUT/m30cloud")" /data/local/tmp/m30cloud

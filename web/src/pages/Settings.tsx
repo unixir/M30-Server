@@ -1,4 +1,4 @@
-import { Bot, Copy, FolderTree, KeyRound, Link2, Shield, Trash2, Type, UserPlus, Users } from 'lucide-react'
+import { Bot, Coins, Copy, FolderTree, KeyRound, Link2, Shield, Trash2, Type, UserPlus, Users } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useUser } from '../App'
 import { Button, Card, copy, cx, IconButton, Input, Modal, PageHeader, toast } from '../components/ui'
@@ -61,6 +61,8 @@ export default function Settings() {
         {user.admin && <UsersSection me={user} />}
 
         {user.admin && <MiniSection />}
+
+        {user.admin && <UsageSection />}
 
         <DisplaySection />
 
@@ -214,5 +216,38 @@ function GrantsModal({ user, onClose }: { user?: User; onClose: () => void }) {
       </ul>
       <div className="mt-4 flex justify-end gap-2"><Button onClick={onClose}>Cancel</Button><Button variant="primary" onClick={save}>Save</Button></div>
     </Modal>
+  )
+}
+
+type Usage = { date: string; models: Record<string, { calls: number; in: number; out: number }> }
+const NAMES: Record<string, string> = { 'us-1': 'UniSense-1 (your PC)', 'us-1-mini': 'US-1 Mini (this phone)', 'job-hunter': 'Job hunter (Claude Haiku + Sonnet)' }
+// claude-sonnet-5-5 -> Claude Sonnet 5.5
+const modelName = (m: string) => NAMES[m] ?? m.replace(/^claude-([a-z]+)-(\d+)-(\d+).*/, (_, f: string, a, b) => `Claude ${f[0].toUpperCase()}${f.slice(1)} ${a}.${b}`)
+const num = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 })
+
+// Today's AI tokens per model: every Claude call the app makes, UniSense-1 (Home AI chats included) and the job hunter.
+function UsageSection() {
+  const { data } = useApi<Usage>('/api/usage', 30000)
+  const rows = Object.entries(data?.models ?? {}).map(([m, c]) => ({ m, ...c, total: c.in + c.out })).sort((a, b) => b.total - a.total)
+  const all = rows.reduce((n, r) => n + r.total, 0)
+  return (
+    <Section icon={<Coins className="size-4" />} title="AI tokens used today">
+      {!rows.length ? <p className="text-sm text-zinc-500">{data ? 'None yet today.' : 'Loading…'}</p> : (
+        <div className="space-y-3">
+          {rows.map((r) => (
+            <div key={r.m} className="text-sm">
+              <div className="flex items-baseline gap-2">
+                <span className="min-w-0 flex-1 truncate font-medium text-zinc-200">{modelName(r.m)}</span>
+                <span className="font-semibold text-zinc-100">{num.format(r.total)}</span>
+              </div>
+              <div className="mt-1 h-1.5 rounded-full bg-white/10"><div className="h-full rounded-full bg-violet-400" style={{ width: `${(r.total / all) * 100}%` }} /></div>
+              <div className="mt-0.5 text-xs text-zinc-500">{num.format(r.in)} read · {num.format(r.out)} written · {r.calls} call{r.calls === 1 ? '' : 's'}</div>
+            </div>
+          ))}
+          <p className="border-t border-white/10 pt-2 text-sm text-zinc-300">All models: <b>{num.format(all)}</b> tokens</p>
+        </div>
+      )}
+      <p className="mt-3 text-xs text-zinc-500">“Read” includes Claude’s cached input, which costs far less than new input. Resets at midnight{data ? ` (${data.date})` : ''}.</p>
+    </Section>
   )
 }

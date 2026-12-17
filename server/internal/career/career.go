@@ -147,6 +147,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("POST /api/career/log", admin(s.addLog))
 	mux.Handle("DELETE /api/career/log", admin(s.deleteLog))
 	mux.Handle("POST /api/career/ask", admin(s.ask))
+	mux.Handle("POST /api/career/check", admin(s.check))
 }
 
 // ---------- the page ----------

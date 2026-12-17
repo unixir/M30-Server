@@ -29,6 +29,7 @@ import (
 	"m30cloud/internal/store"
 	"m30cloud/internal/sysinfo"
 	"m30cloud/internal/torrent"
+	"m30cloud/internal/usage"
 	"m30cloud/internal/webui"
 )
 
@@ -128,6 +129,8 @@ func main() {
 	}
 	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Power: miniPower, Improve: imp, Chats: &localai.Chats{Dir: filepath.Join(us1Dir, "chats"), Work: imp.Work["chat"]}}).Routes(mux, au.Require)
 	si.Routes(mux, noGuest)
+	usage.Open(filepath.Join(data, "usage.json")) // AI tokens per day and model, shown in Settings
+	usage.Routes(mux, au.Require, jhDir)
 	mux.Handle("/dav/", davHandler(data, movies, au, acc, ph))
 	// Runs a query: with one DB connection, a stuck connection freezes logins while static pages still load.
 	// m30-start restarts the app when this fails.

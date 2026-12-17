@@ -1,10 +1,10 @@
 import { completeAnyWord, completeFromList } from '@codemirror/autocomplete'
 import { indentWithTab } from '@codemirror/commands'
-import { javascript, scopeCompletionSource } from '@codemirror/lang-javascript'
+import { javascript, javascriptLanguage, scopeCompletionSource, typescriptLanguage } from '@codemirror/lang-javascript'
 import { MSSQL, sql } from '@codemirror/lang-sql'
 import { indentUnit, LanguageSupport, StreamLanguage } from '@codemirror/language'
 import { csharp } from '@codemirror/legacy-modes/mode/clike'
-import { EditorState } from '@codemirror/state'
+import { EditorState, Text } from '@codemirror/state'
 import { oneDark } from '@codemirror/theme-one-dark'
 import { EditorView, keymap } from '@codemirror/view'
 import { basicSetup } from 'codemirror'
@@ -23,6 +23,24 @@ const LANGS: Record<string, () => LanguageSupport> = {
   sql: () => sql({ dialect: MSSQL }),
   typescript: () => javascript({ typescript: true }),
   javascript: () => javascript(),
+}
+
+export type CodeError = { line: number; col: number; code: string; msg: string }
+
+/** Syntax errors in JavaScript or TypeScript, from the editor's own parser: it catches broken structure, not types. */
+export function syntaxErrors(lang: string, code: string): CodeError[] {
+  const doc = Text.of(code.split('\n'))
+  const out: CodeError[] = []
+  ;(lang === 'typescript' ? typescriptLanguage : javascriptLanguage).parser.parse(code).iterate({
+    enter: (n) => {
+      if (!n.type.isError) return
+      const line = doc.lineAt(n.from)
+      if (out.some((e) => e.line === line.number)) return // one per line: the parser often reports a run of them
+      const near = code.slice(n.from, n.to > n.from ? n.to : n.from + 20).split('\n')[0].trim()
+      out.push({ line: line.number, col: n.from - line.from + 1, code: 'syntax', msg: near ? `Unexpected “${near}”` : 'Something is missing here (a bracket, brace or quote?)' })
+    },
+  })
+  return out.slice(0, 10)
 }
 
 /** A code box with highlighting, auto-indent, bracket closing and completions. Tab indents; Esc then Tab leaves it. */

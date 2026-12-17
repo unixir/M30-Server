@@ -4,6 +4,7 @@ import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, Card, cx, IconButton, Input, Md, PageHeader, Progress, Spinner, toast } from '../components/ui'
 import { api, useApi, useUS1 } from '../lib/api'
+import type { CodeError } from '../components/CodeEditor'
 
 // The career coach: a study plan from the resume, the work log and quiz results; 10 open questions, each
 // replaced once answered; every answer kept; and a chat with the coach.
@@ -81,11 +82,31 @@ function Stat({ label, value, children }: { label: string; value: React.ReactNod
 function Question({ n, q, onDone }: { n: number; q: Q; onDone: (q: Q) => void }) {
   const [given, setGiven] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [errs, setErrs] = useState<CodeError[] | null>(null)
+  const [noCheck, setNoCheck] = useState('') // why the code couldn't be checked
+  const lang = q.lang ?? 'csharp'
+  const checkable = lang === 'csharp' || lang === 'typescript' || lang === 'javascript'
   const send = async (g: string) => {
     if (!g.trim() || busy) return
     setBusy(g)
     try { onDone(await api<Q>('/api/career/answer', { body: { id: q.id, given: g } })) } catch (e) { toast((e as Error).message, 'err'); setBusy(null) }
   }
+  // Compile (C#, on the server) or parse (JS/TS, here) first; submit only when it's clean, else show the errors.
+  const checkAndSend = async () => {
+    if (!given.trim() || busy || checking) return
+    setChecking(true); setErrs(null); setNoCheck('')
+    try {
+      const found = lang === 'csharp'
+        ? (await api<{ errors: CodeError[] }>('/api/career/check', { body: { lang, code: given } })).errors ?? []
+        : (await import('../components/CodeEditor')).syntaxErrors(lang, given)
+      if (found.length) return setErrs(found)
+    } catch (e) {
+      return setNoCheck((e as Error).message)
+    } finally { setChecking(false) }
+    send(given)
+  }
+  const edit = (v: string) => { setGiven(v); setErrs(null); setNoCheck('') }
   return (
     <div className="rounded-2xl bg-white/[0.04] p-4">
       <div className="mb-1 flex items-center gap-2 text-xs text-zinc-500"><span className="font-semibold text-zinc-400">{n}.</span><span className="rounded-full bg-white/10 px-2 py-0.5">{q.topic}</span>{q.kind === 'short' && <span>one-line answer</span>}{q.kind === 'code' && <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-violet-200">write code · {langName(q.lang)}</span>}</div>
@@ -102,9 +123,23 @@ function Question({ n, q, onDone }: { n: number; q: Q; onDone: (q: Q) => void })
       ) : q.kind === 'code' ? (
         <div className="space-y-2">
           <Suspense fallback={<Spinner className="size-5" />}>
-            <CodeEditor lang={q.lang} value={given} onChange={setGiven} label={`${langName(q.lang)} answer to question ${n}`} />
+            <CodeEditor lang={q.lang} value={given} onChange={edit} label={`${langName(q.lang)} answer to question ${n}`} />
           </Suspense>
-          <Button variant="primary" loading={!!busy} disabled={!given.trim()} onClick={() => send(given)}>Submit {langName(q.lang)}</Button>
+          {(errs || noCheck) && (
+            <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/[0.07] p-3 text-sm">
+              {errs ? <>
+                <div className="mb-1 font-medium text-rose-200">{errs.length} error{errs.length === 1 ? '' : 's'}: fix {errs.length === 1 ? 'it' : 'them'}, or submit as it is</div>
+                <ul className="space-y-0.5 text-zinc-300">
+                  {errs.map((e, i) => <li key={i}><span className="text-zinc-500">Line {e.line}, col {e.col}:</span> {e.msg} {e.code !== 'syntax' && <span className="text-xs text-zinc-600">{e.code}</span>}</li>)}
+                </ul>
+              </> : <div className="text-rose-200">Couldn’t check it: {noCheck}</div>}
+              <Button className="mt-2" loading={!!busy} onClick={() => send(given)}>Submit anyway</Button>
+            </div>
+          )}
+          {checkable
+            ? <Button variant="primary" loading={checking || !!busy} disabled={!given.trim()} onClick={checkAndSend}>{checking ? 'Compiling…' : `Compile & submit ${langName(q.lang)}`}</Button>
+            : <Button variant="primary" loading={!!busy} disabled={!given.trim()} onClick={() => send(given)}>Submit {langName(q.lang)}</Button>}
+          {checkable && !errs && !noCheck && <p className="text-xs text-zinc-500">{lang === 'csharp' ? 'Compiled on the M30 first (a few seconds); names your code only assumes, like an Order class, are fine.' : 'Checked for syntax errors first (not types).'}</p>}
         </div>
       ) : (
         <form onSubmit={(e) => { e.preventDefault(); send(given) }} className="flex gap-2">

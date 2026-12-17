@@ -28,6 +28,7 @@ import (
 	"m30cloud/internal/auth"
 	"m30cloud/internal/httpx"
 	"m30cloud/internal/localai"
+	"m30cloud/internal/usage"
 )
 
 type Service struct {
@@ -898,6 +899,12 @@ func (s *Service) claudeCLI(ctx context.Context, model, effort, system, prompt, 
 				Thinking int `json:"thinking_tokens"`
 			} `json:"output_tokens_details"`
 		} `json:"usage"`
+		Models map[string]struct { // per model ID, e.g. claude-sonnet-5-5
+			In         int `json:"inputTokens"`
+			Out        int `json:"outputTokens"`
+			CacheRead  int `json:"cacheReadInputTokens"`
+			CacheWrite int `json:"cacheCreationInputTokens"`
+		} `json:"modelUsage"`
 	}
 	res := out.Bytes()
 	if len(imgs) > 0 { // stream-json: one event per line, the answer is the "result" one
@@ -911,6 +918,12 @@ func (s *Service) claudeCLI(ctx context.Context, model, effort, system, prompt, 
 		return "", 0, 0, fmt.Errorf("claude: unreadable output: %.200s", out.String())
 	}
 	in := r.U.Input + r.U.CacheWrite + r.U.CacheRead
+	for m, u := range r.Models {
+		usage.Add(m, u.In+u.CacheRead+u.CacheWrite, u.Out)
+	}
+	if len(r.Models) == 0 {
+		usage.Add(model, in, r.U.Output)
+	}
 	log.Printf("stocks: claude read %d tokens, wrote %d (%d thinking); answer %d chars", in, r.U.Output, r.U.Details.Thinking, len(r.Result))
 	if r.IsError {
 		return "", in, r.U.Output, fmt.Errorf("claude: %s", r.Result)
