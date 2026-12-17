@@ -1,7 +1,6 @@
 package career
 
 import (
-	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
@@ -9,13 +8,13 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"m30cloud/internal/httpx"
+	"m30cloud/internal/sandbox"
 )
 
 // The C# tool (server/cscheck: Roslyn, run with the .NET runtime) is built into ./cscheck by deploy.sh and the
@@ -32,20 +31,15 @@ type CodeError struct {
 	Msg  string `json:"msg"`
 }
 
-// RunResult is what running some C# gave.
+// RunResult is what running some C# gave: Errors if it didn't compile (then nothing ran).
 type RunResult struct {
-	Errors   []CodeError `json:"errors,omitempty"` // it didn't compile; nothing ran
-	Output   string      `json:"output"`           // what it printed (stdout and stderr, in order)
-	Exit     int         `json:"exit"`
-	TimedOut bool        `json:"timedOut"`
-	Cut      bool        `json:"cut"` // Output stops at outputMax
-	Ms       int64       `json:"ms"`
+	Errors []CodeError `json:"errors,omitempty"`
+	sandbox.Result
 }
 
 const (
-	runLimit  = 20 * time.Second // the program's own time; .NET and the compiler start in about 4 s more
-	outputMax = 64 << 10
-	compiled  = 113 // the tool's exit code for "didn't compile"
+	runLimit = 20 * time.Second // the program's own time; .NET and the compiler start in about 4 s more
+	compiled = 113              // the tool's exit code for "didn't compile"
 )
 
 // runTimeout bounds the whole run: .NET and the compiler start in about 4 s, then the program gets the rest.
@@ -53,8 +47,7 @@ var runTimeout = runLimit + 15*time.Second
 
 var (
 	toolMu sync.Mutex
-	csDir  string     // where the tool was last unpacked
-	csMu   sync.Mutex // one run at a time: the compiler takes a few hundred MB on the phone
+	csDir  string // where the tool was last unpacked
 )
 
 // tool unpacks the embedded tool into s.ToolDir (again if it went missing) and returns its folder. That folder must
@@ -81,74 +74,32 @@ func (s *Service) tool() (string, error) {
 	return dir, nil
 }
 
-// capped keeps the first n bytes written to it.
-type capped struct {
-	buf bytes.Buffer
-	n   int
-	cut bool
-}
-
-func (c *capped) Write(p []byte) (int, error) {
-	n, room := len(p), c.n-c.buf.Len()
-	if n > room {
-		c.cut, p = true, p[:max(room, 0)]
-	}
-	c.buf.Write(p)
-	return n, nil // the rest is dropped, not refused: a short write would stop the copy and block the program
-}
-
-// exec runs the tool on code, sandboxed (sandbox_linux.go), and returns its output and exit code.
-func (s *Service) exec(ctx context.Context, mode, code string) (out []byte, exit int, timedOut, cut bool, err error) {
+// exec runs the tool on code in the sandbox.
+func (s *Service) exec(ctx context.Context, mode, code string) (sandbox.Result, error) {
 	dir, err := s.tool()
 	if err != nil {
-		return nil, 0, false, false, err
+		return sandbox.Result{}, err
 	}
-	csMu.Lock()
-	defer csMu.Unlock()
-	dotnet := os.Getenv("M30_DOTNET")
-	if dotnet == "" {
-		dotnet = "dotnet"
+	dotnet, err := sandbox.Dotnet()
+	if err != nil {
+		return sandbox.Result{}, err
 	}
-	if dotnet, err = exec.LookPath(dotnet); err != nil {
-		return nil, 0, false, false, errors.New("the .NET runtime isn't installed on the server")
-	}
-	ctx, cancel := context.WithTimeout(ctx, runTimeout)
-	defer cancel()
 	args := []string{filepath.Join(dir, "cscheck.dll")}
 	if mode != "" {
 		args = append(args, mode)
 	}
-	cmd, done, err := sandboxed(ctx, dotnet, args...)
-	if err != nil {
-		return nil, 0, false, false, err
-	}
-	defer done()
-	// Its own small environment: the server's holds keys the program must not see.
-	cmd.Env = append(cmd.Env, "PATH=/usr/local/bin:/usr/bin:/bin", "DOTNET_CLI_TELEMETRY_OPTOUT=1", "DOTNET_NOLOGO=1",
-		"DOTNET_GCHeapHardLimit=0x18000000") // 384 MB
-	cmd.Stdin = strings.NewReader(code)
-	o := &capped{n: outputMax}
-	cmd.Stdout, cmd.Stderr = o, o
-	err = cmd.Run()
-	if ctx.Err() != nil {
-		return o.buf.Bytes(), -1, true, o.cut, nil
-	}
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		return o.buf.Bytes(), ee.ExitCode(), false, o.cut, nil
-	}
-	return o.buf.Bytes(), 0, false, o.cut, err
+	return sandbox.Run(ctx, sandbox.Opts{Timeout: runTimeout, Stdin: code, Env: []string{"DOTNET_GCHeapHardLimit=0x18000000"}}, dotnet, args...) // 384 MB
 }
 
 // CheckCSharp compiles a C# answer and returns its errors (none = it compiles, apart from names it only assumes).
 func (s *Service) CheckCSharp(ctx context.Context, code string) ([]CodeError, error) {
-	out, exit, timedOut, _, err := s.exec(ctx, "", code)
+	r, err := s.exec(ctx, "", code)
 	if err != nil {
 		return nil, err
 	}
 	var errs []CodeError
-	if timedOut || exit != 0 || json.Unmarshal(out, &errs) != nil {
-		return nil, errors.New("the C# checker failed: " + clip(strings.TrimSpace(string(out)), 300))
+	if r.TimedOut || r.Exit != 0 || json.Unmarshal([]byte(r.Output), &errs) != nil {
+		return nil, errors.New("the C# checker failed: " + clip(strings.TrimSpace(r.Output), 300))
 	}
 	return errs, nil
 }
@@ -156,13 +107,12 @@ func (s *Service) CheckCSharp(ctx context.Context, code string) ([]CodeError, er
 // RunCSharp compiles and runs C# as a script (top-level statements, methods, classes; a last bare expression's
 // value is printed), sandboxed, with a time limit.
 func (s *Service) RunCSharp(ctx context.Context, code string) (RunResult, error) {
-	start := time.Now()
-	out, exit, timedOut, cut, err := s.exec(ctx, "run", code)
+	res, err := s.exec(ctx, "run", code)
 	if err != nil {
 		return RunResult{}, err
 	}
-	r := RunResult{Output: string(out), Exit: exit, TimedOut: timedOut, Cut: cut, Ms: time.Since(start).Milliseconds()}
-	if exit == compiled && json.Unmarshal(out, &r.Errors) == nil {
+	r := RunResult{Result: res}
+	if res.Exit == compiled && json.Unmarshal([]byte(res.Output), &r.Errors) == nil {
 		r.Output = ""
 	}
 	return r, nil

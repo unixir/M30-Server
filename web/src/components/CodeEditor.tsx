@@ -4,7 +4,7 @@ import { javascript, javascriptLanguage, scopeCompletionSource, typescriptLangua
 import { MSSQL, sql } from '@codemirror/lang-sql'
 import { indentUnit, LanguageSupport, StreamLanguage } from '@codemirror/language'
 import { csharp } from '@codemirror/legacy-modes/mode/clike'
-import { EditorState, Text } from '@codemirror/state'
+import { EditorState, type Extension, Text } from '@codemirror/state'
 import { oneDark } from '@codemirror/theme-one-dark'
 import { EditorView, keymap } from '@codemirror/view'
 import { basicSetup } from 'codemirror'
@@ -18,11 +18,12 @@ const CS_WORDS = ('abstract as async await base bool break byte case catch char 
   'DbContext DbSet ILogger IServiceCollection AddScoped AddSingleton AddTransient ControllerBase ApiController HttpGet HttpPost IActionResult ActionResult Ok NotFound BadRequest Results').split(' ')
 
 const csLang = StreamLanguage.define(csharp)
-const LANGS: Record<string, () => LanguageSupport> = {
+const LANGS: Record<string, () => Extension> = {
   csharp: () => new LanguageSupport(csLang, [csLang.data.of({ autocomplete: completeFromList(CS_WORDS) })]),
   sql: () => sql({ dialect: MSSQL }),
   typescript: () => javascript({ typescript: true }),
   javascript: () => javascript(),
+  text: () => [], // project files, JSON, Markdown: no colouring
 }
 
 export type CodeError = { line: number; col: number; code: string; msg: string }
@@ -44,7 +45,8 @@ export function syntaxErrors(lang: string, code: string): CodeError[] {
 }
 
 /** A code box with highlighting, auto-indent, bracket closing and completions. Tab indents; Esc then Tab leaves it. */
-export default function CodeEditor({ lang, value, onChange, label }: { lang?: string; value: string; onChange: (v: string) => void; label: string }) {
+/** tall: for the Code page, where the editor is the page. */
+export default function CodeEditor({ lang, value, onChange, label, tall }: { lang?: string; value: string; onChange: (v: string) => void; label: string; tall?: boolean }) {
   const box = useRef<HTMLDivElement>(null)
   const change = useRef(onChange)
   change.current = onChange
@@ -59,7 +61,7 @@ export default function CodeEditor({ lang, value, onChange, label }: { lang?: st
         EditorState.languageData.of(() => [{ autocomplete: completeAnyWord }]), // names already typed
         ...(js ? [EditorState.languageData.of(() => [{ autocomplete: scopeCompletionSource(globalThis) }])] : []),
         EditorView.contentAttributes.of({ 'aria-label': label, autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' }),
-        EditorView.theme({ '&': { fontSize: '13px', backgroundColor: 'rgb(0 0 0 / 0.35)' }, '.cm-gutters': { backgroundColor: 'transparent' }, '.cm-content': { minHeight: '9rem' }, '.cm-scroller': { maxHeight: '24rem' } }),
+        EditorView.theme({ '&': { fontSize: '13px', backgroundColor: 'rgb(0 0 0 / 0.35)' }, '.cm-gutters': { backgroundColor: 'transparent' }, '.cm-content': { minHeight: tall ? '24rem' : '9rem' }, '.cm-scroller': { maxHeight: tall ? '65vh' : '24rem' } }),
         EditorView.updateListener.of((u) => { if (u.docChanged) change.current(u.state.doc.toString()) }),
       ],
     })

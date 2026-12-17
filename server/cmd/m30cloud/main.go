@@ -19,6 +19,7 @@ import (
 	"m30cloud/internal/access"
 	"m30cloud/internal/auth"
 	"m30cloud/internal/career"
+	"m30cloud/internal/code"
 	"m30cloud/internal/drive"
 	"m30cloud/internal/ftpd"
 	"m30cloud/internal/jobhunter"
@@ -117,6 +118,8 @@ func main() {
 	cr := &career.Service{Dir: filepath.Join(data, "career"), US1: os.Getenv("M30_LOCALAI_URL"), US1Dir: us1Dir, Claude: st.AskClaude,
 		ToolDir: env("M30_TOOLS_DIR", filepath.Join(data, "tools"))} // the phone: /var/lib/m30cloud (m30-start)
 	cr.Routes(mux, au.Require)
+	// Code: .NET projects written in the app, built and run in the sandbox (admin-only).
+	(&code.Service{Dir: filepath.Join(data, "code"), Work: env("M30_TOOLS_DIR", filepath.Join(data, "tools"))}).Routes(mux, au.Require)
 	imp := &localai.Improver{Dir: us1Dir, Samples: map[string]string{"stocks": filepath.Join(us1Dir, "samples-stocks.json")}, Claude: st.AskClaude,
 		Work: map[string]string{"stocks": filepath.Join(us1Dir, "work-stocks.json"), "career": filepath.Join(us1Dir, "work-career.json"), "chat": filepath.Join(us1Dir, "work-chat.json")}}
 	if jhDir != "" { // the job hunter daemon keeps its examples and reads its instructions in its own folder

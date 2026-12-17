@@ -26,8 +26,8 @@ apt-get install -y --no-install-recommends openssh-server ca-certificates curl p
 curl -fsSL https://pkgs.tailscale.com/stable/debian/bookworm.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg
 echo 'deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/debian bookworm main' > /etc/apt/sources.list.d/tailscale.list
 apt-get update && apt-get install -y --no-install-recommends tailscale
-# .NET runtime: the career coach's C# checker (server/cscheck) runs on it
-curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh && bash /tmp/dotnet-install.sh --runtime dotnet --channel 10.0 --install-dir /usr/local/dotnet
+# The .NET 10 SDK (~660 MB): the Career C# checker and Run need only its runtime, the Code page builds projects.
+curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh && bash /tmp/dotnet-install.sh --channel 10.0 --install-dir /usr/local/dotnet
 ln -sf /usr/local/dotnet/dotnet /usr/local/bin/dotnet
 ln -sf /usr/share/zoneinfo/Asia/Kolkata /etc/localtime
 echo m30 > /etc/hostname
