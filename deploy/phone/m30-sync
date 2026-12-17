@@ -1,0 +1,72 @@
+#!/bin/bash
+# Runs inside the chroot, started by m30-start. Every 5 min:
+#  1. installs a new m30cloud from the "phone" GitHub release (built from master by .github/workflows/phone-build.yml),
+#     and rolls back if /healthz does not pass within 3 min;
+#  2. pushes log tails + status to the private repo unixir/m30-logs, so Claude in the cloud can read them.
+# Outbound HTTPS only; nothing listens. The push needs a token in /root/.m30-logs-token (see PROGRESS.md).
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TMPDIR=/tmp HOME=/root
+REL=https://github.com/unixir/M30-Server/releases/download/phone
+BIN=/usr/local/bin/m30cloud
+VER=/srv/m30-version   # commit the running binary was built from (deploy.sh writes it too)
+BAD=/srv/m30-version.bad  # a build that failed its health check: not retried
+log() { echo "$(date '+%Y/%m/%d %H:%M:%S') m30-sync: $*"; }
+
+update() {
+  local new old i
+  new=$(curl -sfL -m 30 "$REL/version") || return
+  [ -n "$new" ] && [ "$new" != "$(cat $VER 2>/dev/null)" ] && [ "$new" != "$(cat $BAD 2>/dev/null)" ] || return
+  if ! curl -sfL -m 900 -o $BIN.new "$REL/m30cloud" ||
+     ! echo "$(curl -sfL -m 30 "$REL/m30cloud.sha256")  $BIN.new" | sha256sum -c --status; then
+    log "download of $new failed or checksum mismatch, retrying next round"; rm -f $BIN.new; return
+  fi
+  old=$(cat $VER 2>/dev/null)
+  chmod 755 $BIN.new && cp -p $BIN $BIN.prev && mv $BIN.new $BIN && echo "$new" > $VER  # rename: works while running
+  restart
+  for i in $(seq 18); do
+    sleep 10
+    curl -sf -m 10 -o /dev/null http://127.0.0.1:8080/healthz && { log "installed $new"; return; }
+  done
+  log "$new failed /healthz for 3 min, rolled back to ${old:-previous build}"
+  mv $BIN.prev $BIN && echo "$old" > $VER && echo "$new" > $BAD
+  restart
+}
+
+# Stop m30cloud; m30-start starts the binary now in place within 30 s. Waits for the old one to exit, so any
+# /healthz answer afterwards comes from the new one.
+restart() {
+  local i
+  pkill -x m30cloud
+  for i in $(seq 30); do pgrep -x m30cloud >/dev/null || return; sleep 1; done
+  pkill -9 -x m30cloud
+}
+
+lasthash= lastpush=0
+push_logs() {
+  local tok d f h
+  tok=$(cat /root/.m30-logs-token 2>/dev/null) && [ -n "$tok" ] || return
+  d=/tmp/m30-logs; rm -rf $d; mkdir -p $d
+  for f in m30cloud tailscaled jobhunter boot mini m30-sync; do [ -f /srv/$f.log ] && tail -n 400 /srv/$f.log > $d/$f.log; done
+  # Nothing new in the logs: push only every 30 min, to save mobile data.
+  h=$(cat $d/*.log | sha256sum)
+  [ "$h" = "$lasthash" ] && [ $((SECONDS - lastpush)) -lt 1800 ] && return
+  { echo "snapshot: $(date '+%Y/%m/%d %H:%M:%S %Z')"
+    echo "running build: $(cat $VER 2>/dev/null) (commit of unixir/M30-Server)"
+    echo "failed build, not retried: $(cat $BAD 2>/dev/null)"
+    echo "healthz: $(curl -s -m 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz)"
+    echo; uptime; echo; free -m; echo; df -h /srv
+    echo; pgrep -a -x 'm30cloud|m30-start|m30-sync|tailscaled|sshd|jobhunter|llama-server'
+  } > $d/status.txt
+  # One orphan commit, force-pushed: the repo never grows. Token goes in a header via env, never in argv or a URL.
+  (cd $d && git init -q -b main && git add -A &&
+   git -c user.name=m30 -c user.email=m30@localhost commit -qm "snapshot $(date '+%F %T')" &&
+   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+   GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$tok" | base64 -w0)" \
+   timeout 120 git push -qf https://github.com/unixir/m30-logs.git main) &&
+    { lasthash=$h; lastpush=$SECONDS; } || log "log push failed"
+}
+
+while true; do
+  update
+  push_logs
+  sleep 300
+done

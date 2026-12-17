@@ -51,5 +51,9 @@ while true; do
   if [ -x /usr/local/bin/jobhunter ] && ! pgrep -x jobhunter >/dev/null; then
     TMPDIR=/tmp HOME=/root JH_DIR=/srv/jobhunter JH_US1_URL="$M30_LOCALAI_URL" JH_OUT=/srv/m30/users/unixir/drive/Jobs /usr/local/bin/jobhunter daemon >> /srv/jobhunter.log 2>&1 &
   fi
+  # Self-update from GitHub + log upload for Claude in the cloud (m30-sync).
+  if [ -x /usr/local/bin/m30-sync ] && ! pgrep -x m30-sync >/dev/null; then
+    /usr/local/bin/m30-sync >> /srv/m30-sync.log 2>&1 &
+  fi
   sleep 30
 done

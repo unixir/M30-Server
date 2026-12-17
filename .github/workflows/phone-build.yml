@@ -1,0 +1,41 @@
+# Push to master -> test, build the arm64 binary, publish it to the "phone" release.
+# The phone polls that release and installs new builds itself (deploy/phone/m30-sync).
+name: Phone build
+on:
+  push:
+    branches: [master]
+    paths: ['server/**', 'web/**', '.github/workflows/phone-build.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: phone-build
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - run: npm ci && npm run build   # writes server/internal/webui/dist, embedded in the binary
+        working-directory: web
+      - run: go test ./... && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../m30cloud ./cmd/m30cloud
+        working-directory: server
+      - name: Publish to the phone release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum m30cloud | cut -d' ' -f1 > m30cloud.sha256
+          echo "$GITHUB_SHA" > version
+          gh release view phone >/dev/null 2>&1 || gh release create phone --prerelease --title "Phone build" \
+            --notes "Latest master build. The phone installs it by itself (deploy/phone/m30-sync)."
+          gh release upload phone m30cloud m30cloud.sha256 --clobber
+          gh release upload phone version --clobber   # last: the phone acts on a new version
