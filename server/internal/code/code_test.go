@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"m30cloud/internal/auth"
+	"m30cloud/internal/sandbox"
 )
 
 func TestRelPath(t *testing.T) {
@@ -30,6 +31,9 @@ func TestRelPath(t *testing.T) {
 
 // The build folder follows the sources: edits copied, deletions and the program's own files removed, bin/ kept.
 func TestSync(t *testing.T) {
+	if err := sandbox.Own(t.TempDir()); err != nil {
+		t.Skip(err) // Linux without the sandbox user, e.g. GitHub's runner
+	}
 	s := &Service{Dir: t.TempDir(), Work: t.TempDir()}
 	src := filepath.Join(s.Dir, "P")
 	write := func(p, text string) {
@@ -65,6 +69,9 @@ func TestSync(t *testing.T) {
 func TestProject(t *testing.T) {
 	if out, err := exec.Command("dotnet", "--list-sdks").Output(); err != nil || len(bytes.TrimSpace(out)) == 0 {
 		t.Skip("no .NET SDK here")
+	}
+	if err := sandbox.Own(t.TempDir()); err != nil {
+		t.Skip(err) // Linux without the sandbox user, e.g. GitHub's runner
 	}
 	s := &Service{Dir: t.TempDir(), Work: t.TempDir()}
 	if d := os.Getenv("M30_TOOLS_DIR"); d != "" { // on the phone: the sandbox user can't reach a test's temp folder
