@@ -2,15 +2,15 @@ import { Check, ImagePlus, MessageSquare, Pencil, Play, Plus, Save, Search, Send
 import { useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
-import { Button, Card, cx, Empty, IconButton, Input, PageHeader, toast } from '../components/ui'
+import { Button, Card, cx, Empty, IconButton, Input, PageHeader, Spinner, toast } from '../components/ui'
 import { api, shrink, useApi, useUS1 } from '../lib/api'
 
 type Signal = { symbol: string; rule: string; action: string; into?: string }
 type Row = { symbol: string; qty: number; avg: number; Price: number; Chg1d: number; Chg1m: number; Chg3m: number; Trend: string; RSI: number; value: number; gain: number; weight: number; held: boolean; error?: string; signals: Signal[] | null }
 type Rule = { rule: string; action: string; desc: string; n: number; rate: number; base: number; liveN: number; liveHits: number; liveRate: number }
-type Data = { rows: Row[]; total: number; invested: number; running: boolean; lastError: string; times: string; model: string; effort: string; target: string; rules: Rule[]; usage: { calls: number; input: number; output: number }; dips: DipScan | null; dipRunning: boolean; chat: Chat[] }
+type Data = { rows: Row[]; total: number; invested: number; running: boolean; lastError: string; times: string; model: string; effort: string; target: string; rules: Rule[]; usage: { calls: number; input: number; output: number }; dips: DipScan | null; dipRunning: boolean; chat: Chat[]; asking?: string }
 type Action = { op: string; symbol?: string; qty?: number; avg?: number; value?: string }
-type Chat = { at: string; q: string; a: string; tokensIn: number; tokensOut: number; images?: number; actions?: Action[]; status?: string; applyErr?: string }
+type Chat = { at: string; q: string; a: string; tokensIn: number; tokensOut: number; images?: number; actions?: Action[]; status?: string; applyErr?: string; error?: string }
 type DipScan = { at: string; summary: string; picks: { symbol: string; price: number; high: number; drop: number; why: string; risk: string }[]; scanned: number; candidates: number; stats: { n: number; up4w: number; up3m: number; base3m: number }; tokensIn: number; tokensOut: number; error?: string }
 type Verdict = { symbol: string; action: string; qty: number; why: string; rule?: string; rate: number; n: number; base: number; liveN: number; liveRate: number; price: number; into?: string; intoQty?: number; intoPrice?: number }
 type Brief = { at: string; slot: string; summary: string; verdicts: Verdict[]; total: number; tokensIn: number; tokensOut: number; error?: string }
@@ -363,9 +363,15 @@ function ChatCard({ data, reload }: { data?: Data; reload: () => void }) {
   const [q, setQ] = useState('')
   const [imgs, setImgs] = useState<{ type: string; data: string; url: string }[]>([])
   const [busy, setBusy] = useState(false)
-  const [mine, setMine] = useState<Chat | null>(null) // shown at once, before the next poll brings the history
-  const hist = data?.chat ?? []
-  const shown = mine && !hist.some((c) => c.at === mine.at) ? [...hist, mine] : hist
+  const [sent, setSent] = useState('') // asked here, before the next poll shows the server working on it
+  const asking = data?.asking || sent
+  const shown = data?.chat ?? []
+  useEffect(() => { // the answer is written on the server; look for it often until it lands
+    if (!asking) return
+    const t = setInterval(reload, 10000)
+    return () => clearInterval(t)
+  }, [asking, reload])
+  useEffect(() => { if (data && !data.asking) setSent('') }, [data])
   const add = async (files: FileList | File[]) => {
     const list = [...files].filter((f) => f.type.startsWith('image/'))
     if (imgs.length + list.length > 4) toast('At most 4 screenshots per question', 'err')
@@ -376,11 +382,11 @@ function ChatCard({ data, reload }: { data?: Data; reload: () => void }) {
     if (!q.trim()) return
     setBusy(true)
     try {
-      setMine(await api<Chat>('/api/stocks/ask', { body: { q, images: imgs.map(({ type, data }) => ({ type, data })) } }))
-      setQ(''); setImgs([]); reload()
+      await api('/api/stocks/ask', { body: { q, images: imgs.map(({ type, data }) => ({ type, data })) } })
+      setSent(q); setQ(''); setImgs([]); reload()
     } catch (err) { toast((err as Error).message, 'err') } finally { setBusy(false) }
   }
-  const clear = async () => { try { await api('/api/stocks/ask', { method: 'DELETE' }); setMine(null); reload() } catch (err) { toast((err as Error).message, 'err') } }
+  const clear = async () => { try { await api('/api/stocks/ask', { method: 'DELETE' }); reload() } catch (err) { toast((err as Error).message, 'err') } }
   const newest = shown[shown.length - 1]?.at
   return (
     <Card className="p-4 sm:p-6 xl:col-span-2">
@@ -396,7 +402,7 @@ function ChatCard({ data, reload }: { data?: Data; reload: () => void }) {
             <ImagePlus className="size-4" /><span className="sr-only">Attach screenshots</span>
             <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => { if (e.target.files) add(e.target.files); e.target.value = '' }} />
           </label>
-          <Button type="submit" variant="primary" icon={<Send className="size-4" />} loading={busy}>Ask</Button>
+          <Button type="submit" variant="primary" icon={<Send className="size-4" />} loading={busy} disabled={!!asking}>Ask</Button>
         </div>
         {imgs.length > 0 && (
           <div className="flex flex-wrap gap-2">
@@ -409,7 +415,7 @@ function ChatCard({ data, reload }: { data?: Data; reload: () => void }) {
           </div>
         )}
       </form>
-      {busy && <p className="mt-3 text-sm text-zinc-400">Thinking… this can take up to a minute.</p>}
+      {asking && <p className="mt-3 flex items-center gap-2 text-sm text-zinc-400"><Spinner className="size-4 shrink-0" />Thinking about “{asking}”… with screenshots or deep thinking this can take several minutes. You can leave the page; the answer appears here.</p>}
       <div className="mt-3 space-y-2">
         {[...shown].reverse().map((c) => (
           <details key={c.at} open={c.at === newest} className="group rounded-2xl bg-white/[0.04] p-3 text-sm">
@@ -419,8 +425,8 @@ function ChatCard({ data, reload }: { data?: Data; reload: () => void }) {
               {!!c.images && <span className="shrink-0 text-xs text-zinc-500">{c.images} 📷</span>}
               {c.actions?.length && !c.status ? <span className="shrink-0 rounded-full bg-amber-500/20 px-2 text-xs text-amber-200">changes to review</span> : null}
             </summary>
-            <div className="mt-2 whitespace-pre-wrap leading-relaxed text-zinc-300">{c.a}</div>
-            {!!c.actions?.length && <Proposed c={c} onDone={() => { setMine(null); reload() }} />}
+            {c.error ? <div className="mt-2 text-rose-300">Couldn’t answer: {c.error}</div> : <div className="mt-2 whitespace-pre-wrap leading-relaxed text-zinc-300">{c.a}</div>}
+            {!!c.actions?.length && <Proposed c={c} onDone={reload} />}
             <div className="mt-1 text-sm text-zinc-400">{new Date(c.at).toLocaleString()} · {c.tokensIn + c.tokensOut} tokens</div>
           </details>
         ))}

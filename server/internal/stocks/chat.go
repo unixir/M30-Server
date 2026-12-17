@@ -26,6 +26,7 @@ type Chat struct {
 	Images    int       `json:"images,omitempty"` // screenshots sent with the question (not kept)
 	Actions   []Action  `json:"actions,omitempty"`
 	Status    string    `json:"status,omitempty"` // for Actions: "" waiting, "applied", "dismissed"
+	Error     string    `json:"error,omitempty"`  // why there is no answer
 	ApplyErr  string    `json:"applyErr,omitempty"`
 }
 
@@ -58,7 +59,9 @@ func (s *Service) chats() []Chat {
 var imgTypes = []string{"image/png", "image/jpeg", "image/webp", "image/gif"}
 
 // chat answers one question about the portfolio, with up to 4 screenshots. The last two exchanges go along so
-// follow-ups make sense; the newest 10 are kept so the answer survives a reload.
+// follow-ups make sense; the newest 10 are kept. The answer is written in the background (with screenshots and deep
+// thinking it can take many minutes, longer than a phone keeps a request open) and lands in the history, which the
+// page polls; a failure lands there too, with its reason.
 func (s *Service) chat(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Q      string
@@ -85,8 +88,20 @@ func (s *Service) chat(w http.ResponseWriter, r *http.Request) {
 		}
 		log.Printf("stocks: screenshot %s, %d KB", im.Type, len(b)>>10) // so a "blank screenshot" answer can be checked
 	}
+	s.mu.Lock()
+	busy := s.asking != ""
+	if !busy {
+		s.asking = in.Q
+	}
+	s.mu.Unlock()
+	if busy {
+		httpx.Error(w, 409, "still answering your last question")
+		return
+	}
+	done := func() { s.mu.Lock(); s.asking = ""; s.mu.Unlock() }
 	rows, all, total, err := s.table(r.Context())
 	if err != nil {
+		done()
 		httpx.Error(w, 500, err.Error())
 		return
 	}
@@ -111,6 +126,7 @@ func (s *Service) chat(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(&p, "LAST BRIEF (%s): %s\n", b.At.Format("2 Jan 15:04"), b.Summary)
 	}
 	hist := s.chats()
+	hist = slices.DeleteFunc(hist, func(c Chat) bool { return c.Error != "" })
 	for _, c := range hist[max(0, len(hist)-2):] {
 		fmt.Fprintf(&p, "EARLIER Q: %s\nEARLIER A: %s\n", c.Q, c.A)
 	}
@@ -118,16 +134,20 @@ func (s *Service) chat(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(&p, "%d screenshot(s) attached.\n", len(in.Images))
 	}
 	fmt.Fprintf(&p, "QUESTION: %s\n", in.Q)
-	answer, tin, tout, err := s.askWith(r.Context(), chatSystem, p.String(), "WebSearch", 5*time.Minute, in.Images)
-	if err != nil {
-		httpx.Error(w, 502, err.Error())
-		return
-	}
-	text, acts := parseActions(answer)
-	c := Chat{At: time.Now(), Q: in.Q, A: text, TokensIn: tin, TokensOut: tout, Images: len(in.Images), Actions: acts}
-	hist = append(hist, c)
-	s.saveChats(hist[max(0, len(hist)-10):])
-	httpx.JSON(w, 200, c)
+	go func() {
+		defer done()
+		answer, tin, tout, err := s.askWith(context.Background(), chatSystem, p.String(), "WebSearch", 15*time.Minute, in.Images)
+		c := Chat{At: time.Now(), Q: in.Q, TokensIn: tin, TokensOut: tout, Images: len(in.Images)}
+		if err != nil {
+			log.Printf("stocks: question failed: %v", err)
+			c.Error = err.Error()
+		} else {
+			c.A, c.Actions = parseActions(answer)
+		}
+		hist := append(s.chats(), c) // read again: an Apply or Clear may have happened meanwhile
+		s.saveChats(hist[max(0, len(hist)-10):])
+	}()
+	httpx.JSON(w, 202, map[string]string{"asking": in.Q})
 }
 
 // parseActions splits a trailing "ACTIONS: [...]" line off the answer. Unknown operations are dropped; an

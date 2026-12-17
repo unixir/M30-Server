@@ -40,6 +40,7 @@ type Service struct {
 	mu         sync.Mutex
 	running    bool
 	dipRunning bool
+	asking     string // the analyst question being answered now, if any
 	lastErr    string
 	cache      map[string]cached
 	stats      map[string]Stat
@@ -265,7 +266,7 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 	}
 	s.mu.Lock()
-	running, lastErr, stats, dipRunning := s.running, s.lastErr, s.stats, s.dipRunning
+	running, lastErr, stats, dipRunning, asking := s.running, s.lastErr, s.stats, s.dipRunning, s.asking
 	s.mu.Unlock()
 	if rows == nil {
 		rows = []Row{}
@@ -273,7 +274,7 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{
 		"rows": rows, "total": total, "invested": invested, "running": running, "lastError": lastErr,
 		"times": s.setting("stocks_times"), "model": s.setting("stocks_model"), "effort": s.setting("stocks_effort"), "target": s.setting("stocks_target"),
-		"rules": s.ruleStats(stats), "usage": s.usage(), "dips": json.RawMessage(s.setting("stocks_dips")), "chat": json.RawMessage(s.setting("stocks_chat")), "dipRunning": dipRunning,
+		"rules": s.ruleStats(stats), "usage": s.usage(), "dips": json.RawMessage(s.setting("stocks_dips")), "chat": json.RawMessage(s.setting("stocks_chat")), "dipRunning": dipRunning, "asking": asking,
 	})
 }
 
