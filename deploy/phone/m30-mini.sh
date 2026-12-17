@@ -7,8 +7,12 @@ M=$D/Qwen3.5-2B-Q4_0.gguf K=$D/mini.key
 umask 077
 echo $$ > $D/mini.pid  # deploy.sh stops this loop by its pid
 [ -s $K ] || head -c 24 /dev/urandom | base64 | tr -d '\n' > $K
+# On only while $D/mini.on exists (Settings → US-1 Mini writes it): idle, the model still holds over 1 GB of memory.
+# m30cloud also pauses this loop while Mini is off, which is what makes the switch work with an older copy of it.
 while true; do
-  if [ -f $M ] && ! pgrep -x llama-server >/dev/null; then
+  if [ ! -f $D/mini.on ]; then
+    pkill -x llama-server
+  elif [ -f $M ] && ! pgrep -x llama-server >/dev/null; then
     # 4 threads = the 4 big cores; nice so the web app stays quick while it thinks. One chat at a time.
     LD_LIBRARY_PATH=$L nice -n 10 $L/llama-server -m $M --host 127.0.0.1 --port 8081 --api-key-file $K \
       -c 8192 -t 4 -np 1 > /data/srv/mini.log 2>&1 &

@@ -54,6 +54,11 @@ All three scripts live in `deploy/phone/`. Ports: web + WebDAV `8080`, FTP `2121
 - Logs for Claude: `m30-sync` force-pushes one commit with log tails + `status.txt` to the **private** repo `unixir/m30-logs`, with a fine-grained token (that repo only, Contents read/write) in `/data/debian/root/.m30-logs-token` (mode 600). No token = no push; updates still work. See [CLAUDE.md](CLAUDE.md).
 - Limits: only the binary self-updates; `deploy/phone/*` scripts still need `deploy.sh` over USB. An update stops the app like `deploy.sh` does (a running torrent, subtitle embed or stock answer is cut). Anyone who can push to master can run code on the phone.
 
+## US-1 Mini on/off switch (added 2026-12-17)
+- US-1 Mini (llama-server, Qwen3.5-2B Q4_0, on the Android side via `m30-mini.sh`) is **off unless switched on** in Settings → "US-1 Mini (on this phone)": idle it held about 1.2 GB of RAM. Checked before adding the switch: model loads in ~4 s, prompt ~11 tok/s, answers ~4.4 tok/s.
+- The switch is the file `/data/srv/models/mini.on` (`/srv/models` in the chroot, `M30_LOCALAI_MINI_DIR`). m30cloud can't start Android processes, but shares their process table: off = remove the flag, SIGSTOP the launcher loop (pid in `mini.pid`, checked against its cmdline) and SIGTERM llama-server; on = write the flag and SIGCONT the loop, which starts the model within 30 s. A watcher repeats this every 30 s, which also covers boot (`m30-boot.sh` starts the loop before m30cloud). Code: `server/internal/localai/mini.go`.
+- While off, `/api/localai/mini/*` answers 409 and the chat page's picker shows Mini as switched off. The updated `m30-mini.sh` also reads the flag itself (reaches the phone only with `deploy.sh`; not needed for the switch to work).
+
 ## Access control, guests, resume (added 2026-12-09, deployed, survived a reboot)
 
 - **Grants:** SQLite `grants(user_id, path, write)` over the **movie library** (Drive/Photos stay per-user homes). Admin sees everything; **every non-admin user now needs a grant to see any movie** (existing non-admin accounts lose movie access until the admin ticks folders: Settings → Family accounts → folder icon). Ticking a folder grants everything below it; "can delete / add subtitles" = write.

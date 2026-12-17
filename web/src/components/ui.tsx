@@ -172,7 +172,7 @@ export async function copy(text: string, what = 'Copied') {
 
 /** UniSense-1's availability as a small pill. */
 export function US1Badge({ h }: { h: US1 }) {
-  const [dot, text] = { checking: ['bg-zinc-500', 'Checking US-1…'], ok: ['bg-emerald-400', 'US-1 online'], loading: ['bg-amber-400', 'US-1 loading'], off: ['bg-rose-400', 'US-1 offline'], none: ['bg-zinc-600', 'US-1 not set up'] }[h]
+  const [dot, text] = { checking: ['bg-zinc-500', 'Checking US-1…'], ok: ['bg-emerald-400', 'US-1 online'], loading: ['bg-amber-400', 'US-1 loading'], off: ['bg-rose-400', 'US-1 offline'], none: ['bg-zinc-600', 'US-1 not set up'], disabled: ['bg-zinc-600', 'US-1 Mini switched off'] }[h]
   return <span className="flex w-fit items-center gap-2 rounded-2xl bg-white/[0.06] px-3 py-2 text-sm text-zinc-300"><span className={cx('size-2 rounded-full', dot)} />{text}</span>
 }
 

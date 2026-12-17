@@ -1,8 +1,8 @@
-import { Copy, FolderTree, KeyRound, Link2, Shield, Trash2, Type, UserPlus, Users } from 'lucide-react'
+import { Bot, Copy, FolderTree, KeyRound, Link2, Shield, Trash2, Type, UserPlus, Users } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useUser } from '../App'
-import { Button, Card, copy, IconButton, Input, Modal, PageHeader, toast } from '../components/ui'
-import { api, useApi, type Grant, type User } from '../lib/api'
+import { Button, Card, copy, cx, IconButton, Input, Modal, PageHeader, toast } from '../components/ui'
+import { api, bytes, useApi, type Grant, type User } from '../lib/api'
 import { getScale, setScale, type ScaleKey } from '../lib/scale'
 
 function Section({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
@@ -60,6 +60,8 @@ export default function Settings() {
 
         {user.admin && <UsersSection me={user} />}
 
+        {user.admin && <MiniSection />}
+
         <DisplaySection />
 
         <Section icon={<Shield className="size-4" />} title="Security">
@@ -72,6 +74,38 @@ export default function Settings() {
         </Section>
       </div>
     </div>
+  )
+}
+
+type MiniPower = { on: boolean; running: boolean; memory: number; launcher: boolean }
+
+// US-1 Mini, the small LLM on this phone: off until switched on here, because even idle it holds over 1 GB of
+// memory. Off stops it at once; on, the phone's launcher starts it within 30 s and it loads in a few seconds more.
+function MiniSection() {
+  const { data, error, reload, setData } = useApi<MiniPower>('/api/localai/mini/power', 5000)
+  const [busy, setBusy] = useState(false)
+  if (error && !data) return null // no Mini on this server
+  if (!data) return null
+  const set = async (on: boolean) => {
+    setBusy(true)
+    try { setData(await api<MiniPower>('/api/localai/mini/power', { method: 'PUT', body: { on } })); toast(on ? 'US-1 Mini is starting' : 'US-1 Mini switched off') } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false); reload() }
+  }
+  const state = data.on
+    ? data.running ? `Running, using ${bytes(data.memory)} of memory` : data.launcher ? 'Starting… (within a minute)' : "Can't start: the phone's Mini launcher isn't running. It starts at the next reboot."
+    : data.running ? 'Stopping…' : 'Off: its memory is free'
+  return (
+    <Section icon={<Bot className="size-4" />} title="US-1 Mini (on this phone)">
+      <div className="flex items-center gap-4">
+        <div className="min-w-0 flex-1">
+          <div className="text-sm text-zinc-300">{state}</div>
+          <p className="mt-1 text-xs text-zinc-500">A small model for UniSense-1 chats when the PC is off. Switch it on when you need it.</p>
+        </div>
+        <button type="button" role="switch" aria-checked={data.on} aria-label="US-1 Mini" disabled={busy} onClick={() => set(!data.on)}
+          className={cx('relative h-7 w-12 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50', data.on ? 'bg-violet-500' : 'bg-white/15')}>
+          <span className={cx('absolute top-1 size-5 rounded-full bg-white transition-all', data.on ? 'left-6' : 'left-1')} />
+        </button>
+      </div>
+    </Section>
   )
 }
 

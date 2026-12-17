@@ -202,6 +202,8 @@ export default function HomeAI() {
   }, [busy])
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [chat?.msgs])
   useEffect(() => { localStorage.setItem('homeai.target', target) }, [target])
+  // Mini switched off in Settings (or not installed): fall back to the PC rather than a dead picker.
+  useEffect(() => { if (target === 'mini' && (mini === 'none' || mini === 'disabled') && !busy) setTarget('pc') }, [target, mini, busy])
   useEffect(() => { // what's loaded: model file, vision add-on, memory size
     if (health !== 'ok') return
     api<{ data: { id: string }[] }>(`${srv}/v1/models`).then((m) => setModel((m.data[0]?.id ?? '').split(/[\\/]/).pop()!.replace(/\.gguf$/, '').replace(/-\d+-of-\d+$/, ''))).catch(() => {})
@@ -327,12 +329,12 @@ export default function HomeAI() {
   return (
     <div>
       <PageHeader title="UniSense-1" subtitle={target === 'mini'
-        ? <>US-1 Mini{model && <> ({model})</>} runs on this phone itself: always on, but small, so expect simpler answers. Nothing goes to the cloud.</>
+        ? <>US-1 Mini{model && <> ({model})</>} runs on this phone itself: small, so expect simpler answers. Switch it on or off in Settings. Nothing goes to the cloud.</>
         : <>Your own local AI, US-1{model && <> ({model})</>}, runs on <b className="text-zinc-200">{pc}</b>, relayed by this M30 over your home Wi-Fi. Nothing goes to the cloud.</>}>
         <select value={target} onChange={(e) => setTarget(e.target.value as 'pc' | 'mini')} aria-label="Model" disabled={busy}
           className="h-10 rounded-2xl border border-white/10 bg-zinc-900 px-3 text-sm text-zinc-100">
           <option value="pc">US-1 (your PC)</option>
-          <option value="mini" disabled={mini === 'none'}>US-1 Mini (this phone){mini === 'none' ? ': not installed' : ''}</option>
+          <option value="mini" disabled={mini === 'none' || mini === 'disabled'}>US-1 Mini (this phone){mini === 'none' ? ': not installed' : mini === 'disabled' ? ': switched off in Settings' : ''}</option>
         </select>
         <US1Badge h={health} />
         <Button icon={<Plus className="size-4" />} onClick={() => setCur(null)}>New chat</Button>

@@ -182,13 +182,13 @@ export const shrink = (f: File, max = 1568) => new Promise<{ type: string; data:
 })
 
 /** UniSense-1 (US-1), the LLM on the owner's PC: 'none' when this server has it turned off (404). Admins only. */
-export type US1 = 'checking' | 'ok' | 'loading' | 'off' | 'none'
+export type US1 = 'checking' | 'ok' | 'loading' | 'off' | 'none' | 'disabled' // disabled = switched off in Settings (Mini)
 export function useUS1(enabled = true, base = '/api/localai'): US1 {
   const [h, setH] = useState<US1>('checking')
   useEffect(() => {
     if (!enabled) return
     const check = () => fetch(`${base}/health`, { credentials: 'same-origin' })
-      .then((r) => setH(r.ok ? 'ok' : r.status === 503 ? 'loading' : r.status === 404 ? 'none' : 'off'))
+      .then((r) => setH(r.ok ? 'ok' : r.status === 503 ? 'loading' : r.status === 404 ? 'none' : r.status === 409 ? 'disabled' : 'off'))
       .catch(() => setH('off'))
     check()
     const t = setInterval(check, 15000)

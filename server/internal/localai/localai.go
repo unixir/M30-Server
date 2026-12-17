@@ -19,17 +19,18 @@ import (
 )
 
 type Service struct {
-	Upstream string    // llama-server on the PC, e.g. http://192.168.0.100:8080; empty turns Home AI off
-	PC       string    // the PC's name, shown on the page
-	Mini     string    // US-1 Mini: a small llama-server on this phone (loopback only); empty = none
-	MiniKey  string    // its API key: Tailscale hands tailnet traffic to the phone's localhost too
-	Improve  *Improver // nil = no Improve button
-	Chats    *Chats    // nil = chats stay in each browser
+	Upstream string     // llama-server on the PC, e.g. http://192.168.0.100:8080; empty turns Home AI off
+	PC       string     // the PC's name, shown on the page
+	Mini     string     // US-1 Mini: a small llama-server on this phone (loopback only); empty = none
+	MiniKey  string     // its API key: Tailscale hands tailnet traffic to the phone's localhost too
+	Power    *MiniPower // nil = no switch in Settings: Mini just runs
+	Improve  *Improver  // nil = no Improve button
+	Chats    *Chats     // nil = chats stay in each browser
 }
 
 // relay forwards only the endpoints the page needs under prefix; llama-server's admin endpoints (slots,
-// props writes) stay unreachable.
-func relay(mux *http.ServeMux, admin func(http.Handler) http.Handler, prefix, upstream, key, offline string) {
+// props writes) stay unreachable. While off() says so, it answers 409 instead (the page shows "switched off").
+func relay(mux *http.ServeMux, admin func(http.Handler) http.Handler, prefix, upstream, key, offline string, off func() bool) {
 	up, err := url.Parse(upstream)
 	if err != nil {
 		log.Printf("localai: bad upstream %q: %v", upstream, err)
@@ -50,7 +51,14 @@ func relay(mux *http.ServeMux, admin func(http.Handler) http.Handler, prefix, up
 		log.Printf("localai: %v", err)
 		httpx.Error(w, http.StatusBadGateway, offline)
 	}
-	fwd := admin(http.StripPrefix(prefix, rp))
+	strip := http.StripPrefix(prefix, rp)
+	fwd := admin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if off != nil && off() {
+			httpx.Error(w, http.StatusConflict, "US-1 Mini is switched off. Turn it on in Settings.")
+			return
+		}
+		strip.ServeHTTP(w, r)
+	}))
 	mux.Handle("POST "+prefix+"/v1/chat/completions", fwd)
 	mux.Handle("GET "+prefix+"/v1/models", fwd)
 	mux.Handle("GET "+prefix+"/health", fwd)
@@ -70,9 +78,14 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 			h.ServeHTTP(w, r)
 		}))
 	}
-	relay(mux, admin, "/api/localai", s.Upstream, "", "Your PC's LLM server isn't reachable. Is the PC on and UniSense-1 started?")
+	relay(mux, admin, "/api/localai", s.Upstream, "", "Your PC's LLM server isn't reachable. Is the PC on and UniSense-1 started?", nil)
 	if s.Mini != "" {
-		relay(mux, admin, "/api/localai/mini", s.Mini, s.MiniKey, "US-1 Mini isn't running on this phone right now")
+		var off func() bool
+		if s.Power != nil {
+			off = func() bool { return !s.Power.On() }
+			s.Power.routes(mux, admin)
+		}
+		relay(mux, admin, "/api/localai/mini", s.Mini, s.MiniKey, "US-1 Mini isn't running on this phone right now", off)
 	}
 	if s.Chats != nil {
 		s.Chats.routes(mux, admin)

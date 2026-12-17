@@ -122,7 +122,11 @@ func main() {
 		imp.Work["jobs"] = filepath.Join(jhDir, "us1-work.json")
 		cr.ResumeFile = filepath.Join(jhDir, "resume.json") // the coach starts from what the resume says they know
 	}
-	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Improve: imp, Chats: &localai.Chats{Dir: filepath.Join(us1Dir, "chats"), Work: imp.Work["chat"]}}).Routes(mux, au.Require)
+	var miniPower *localai.MiniPower // US-1 Mini's on/off switch in Settings; its files are in the models folder shared with Android
+	if os.Getenv("M30_LOCALAI_MINI_URL") != "" {
+		miniPower = &localai.MiniPower{Dir: env("M30_LOCALAI_MINI_DIR", "/srv/models")}
+	}
+	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Power: miniPower, Improve: imp, Chats: &localai.Chats{Dir: filepath.Join(us1Dir, "chats"), Work: imp.Work["chat"]}}).Routes(mux, au.Require)
 	si.Routes(mux, noGuest)
 	mux.Handle("/dav/", davHandler(data, movies, au, acc, ph))
 	// Runs a query: with one DB connection, a stuck connection freezes logins while static pages still load.
@@ -143,6 +147,9 @@ func main() {
 	defer stop()
 	go ph.Run(ctx)
 	go st.Start(ctx)
+	if miniPower != nil && os.Getenv("M30_LOCALAI_URL") != "" { // Routes registers Mini only when US-1's URL is set
+		go miniPower.Watch(ctx)
+	}
 	go (&ftpd.Driver{
 		Addr: env("M30_FTP_ADDR", ":2121"), PasvStart: envInt("M30_FTP_PASV_START", 30000),
 		PasvEnd: envInt("M30_FTP_PASV_END", 30009), PublicIP: os.Getenv("M30_FTP_PUBLIC_IP"), Root: movies, Auth: au, Acc: acc,
