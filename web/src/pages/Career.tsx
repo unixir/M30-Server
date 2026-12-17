@@ -1,5 +1,5 @@
 import { Check, Flame, GraduationCap, History, MessageSquare, NotebookPen, RefreshCw, Save, Send, Target, Trash2, X } from 'lucide-react'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, Card, cx, IconButton, Input, Md, PageHeader, Progress, Spinner, toast } from '../components/ui'
@@ -7,7 +7,7 @@ import { api, useApi, useUS1 } from '../lib/api'
 
 // The career coach: a study plan from the resume, the work log and quiz results; 10 open questions, each
 // replaced once answered; every answer kept; and a chat with the coach.
-export type Q = { id: string; topic: string; kind: 'mcq' | 'short'; q: string; choices?: string[]; answer?: string; explain?: string; given?: string; correct: boolean; feedback?: string; at: string }
+export type Q = { id: string; topic: string; kind: 'mcq' | 'short' | 'code'; lang?: string; q: string; choices?: string[]; answer?: string; explain?: string; given?: string; correct: boolean; feedback?: string; at: string }
 type Topic = { name: string; why: string; level: number; asked: number; right: number }
 type Chat = { at: string; q: string; a: string }
 export type CareerData = {
@@ -17,6 +17,10 @@ export type CareerData = {
 
 const LEVELS = ['new', 'basic', 'working', 'strong']
 const letter = (i: number) => String.fromCharCode(65 + i)
+const CodeEditor = lazy(() => import('../components/CodeEditor')) // CodeMirror loads only when a code question shows
+const LANG: Record<string, string> = { csharp: 'C#', sql: 'SQL (T-SQL)', typescript: 'TypeScript', javascript: 'JavaScript' }
+const langName = (l?: string) => LANG[l ?? ''] ?? 'C#'
+const fence = (q: Q, code?: string) => (q.kind === 'code' && code ? '```' + (q.lang ?? '') + '\n' + code + '\n```' : code ?? '')
 
 export default function Career() {
   const { user } = useUser()
@@ -50,7 +54,7 @@ export default function Career() {
       <div className="grid gap-4 xl:grid-cols-2">
         <Card className="p-4 sm:p-6 xl:col-span-2">
           <h2 className="mb-1 flex items-center gap-2 font-semibold"><span className="rounded-xl bg-violet-500/15 p-1.5 text-violet-300"><GraduationCap className="size-4" /></span>Today’s questions</h2>
-          <p className="mb-3 text-sm text-zinc-400">Answer in any order; each answered question is replaced by a new one. Pick a choice, or write one line.</p>
+          <p className="mb-3 text-sm text-zinc-400">Answer in any order; each answered question is replaced by a new one. Pick a choice, write one line, or write code in the language shown.</p>
           {answered.length > 0 && <div className="mb-3 space-y-2">{answered.slice(0, 3).map((q) => <Result key={q.id} q={q} />)}</div>}
           <div className="space-y-3">
             {data?.open.map((q, i) => <Question key={q.id} n={i + 1} q={q} onDone={got} />)}
@@ -84,7 +88,7 @@ function Question({ n, q, onDone }: { n: number; q: Q; onDone: (q: Q) => void })
   }
   return (
     <div className="rounded-2xl bg-white/[0.04] p-4">
-      <div className="mb-1 flex items-center gap-2 text-xs text-zinc-500"><span className="font-semibold text-zinc-400">{n}.</span><span className="rounded-full bg-white/10 px-2 py-0.5">{q.topic}</span>{q.kind === 'short' && <span>one-line answer</span>}</div>
+      <div className="mb-1 flex items-center gap-2 text-xs text-zinc-500"><span className="font-semibold text-zinc-400">{n}.</span><span className="rounded-full bg-white/10 px-2 py-0.5">{q.topic}</span>{q.kind === 'short' && <span>one-line answer</span>}{q.kind === 'code' && <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-violet-200">write code · {langName(q.lang)}</span>}</div>
       <div className="mb-3 text-sm leading-relaxed text-zinc-100"><Md text={q.q} /></div>
       {q.kind === 'mcq' ? (
         <div className="grid gap-2 sm:grid-cols-2">
@@ -95,13 +99,20 @@ function Question({ n, q, onDone }: { n: number; q: Q; onDone: (q: Q) => void })
             </button>
           ))}
         </div>
+      ) : q.kind === 'code' ? (
+        <div className="space-y-2">
+          <Suspense fallback={<Spinner className="size-5" />}>
+            <CodeEditor lang={q.lang} value={given} onChange={setGiven} label={`${langName(q.lang)} answer to question ${n}`} />
+          </Suspense>
+          <Button variant="primary" loading={!!busy} disabled={!given.trim()} onClick={() => send(given)}>Submit {langName(q.lang)}</Button>
+        </div>
       ) : (
         <form onSubmit={(e) => { e.preventDefault(); send(given) }} className="flex gap-2">
           <Input value={given} onChange={(e) => setGiven(e.target.value)} placeholder="Your answer in a line" maxLength={1000} className="min-w-0 flex-1" aria-label={`Answer to question ${n}`} />
           <Button type="submit" variant="primary" loading={!!busy} disabled={!given.trim()}>Answer</Button>
         </form>
       )}
-      {busy && q.kind === 'short' && <p className="mt-2 text-xs text-zinc-500">Checking your answer…</p>}
+      {busy && q.kind !== 'mcq' && <p className="mt-2 text-xs text-zinc-500">Checking your answer…</p>}
     </div>
   )
 }
@@ -117,8 +128,13 @@ function Result({ q }: { q: Q }) {
         <span className="text-xs text-zinc-500">{q.topic} · {new Date(q.at).toLocaleString()}</span>
       </div>
       <div className="text-zinc-200"><Md text={q.q} /></div>
-      <div className="mt-1 text-zinc-400">You: <span className="text-zinc-200">{mine}</span></div>
-      {!q.correct || q.kind === 'short' ? <div className="text-zinc-400">{q.kind === 'mcq' ? 'Right answer' : 'A good answer'}: <span className="text-zinc-200">{right}</span></div> : null}
+      {q.kind === 'code' ? <>
+        <div className="mt-1 text-zinc-400">You ({langName(q.lang)}):</div><Md text={fence(q, mine)} />
+        <div className="text-zinc-400">A good answer:</div><Md text={fence(q, right)} />
+      </> : <>
+        <div className="mt-1 text-zinc-400">You: <span className="text-zinc-200">{mine}</span></div>
+        {!q.correct || q.kind === 'short' ? <div className="text-zinc-400">{q.kind === 'mcq' ? 'Right answer' : 'A good answer'}: <span className="text-zinc-200">{right}</span></div> : null}
+      </>}
       {q.feedback && <div className="mt-1 text-zinc-300">{q.feedback}</div>}
       {q.explain && <div className="mt-1 text-zinc-400"><Md text={q.explain} /></div>}
     </div>

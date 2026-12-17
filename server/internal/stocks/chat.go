@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"slices"
@@ -78,10 +79,11 @@ func (s *Service) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, im := range in.Images {
 		b, err := base64.StdEncoding.DecodeString(im.Data)
-		if !slices.Contains(imgTypes, im.Type) || err != nil || len(b) > 5<<20 {
+		if !slices.Contains(imgTypes, im.Type) || err != nil || len(b) < 100 || len(b) > 5<<20 {
 			httpx.Error(w, 400, "screenshots must be PNG, JPEG, WebP or GIF images under 5 MB")
 			return
 		}
+		log.Printf("stocks: screenshot %s, %d KB", im.Type, len(b)>>10) // so a "blank screenshot" answer can be checked
 	}
 	rows, all, total, err := s.table(r.Context())
 	if err != nil {

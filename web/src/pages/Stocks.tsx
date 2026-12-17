@@ -369,7 +369,7 @@ function ChatCard({ data, reload }: { data?: Data; reload: () => void }) {
   const add = async (files: FileList | File[]) => {
     const list = [...files].filter((f) => f.type.startsWith('image/'))
     if (imgs.length + list.length > 4) toast('At most 4 screenshots per question', 'err')
-    try { const got = await Promise.all(list.slice(0, 4 - imgs.length).map(shrink)); setImgs((p) => [...p, ...got].slice(0, 4)) } catch (e) { toast((e as Error).message, 'err') }
+    try { const got = await Promise.all(list.slice(0, 4 - imgs.length).map((f) => shrink(f, 8000))); setImgs((p) => [...p, ...got].slice(0, 4)) } catch (e) { toast((e as Error).message, 'err') }
   }
   const send = async (e: React.FormEvent) => {
     e.preventDefault()

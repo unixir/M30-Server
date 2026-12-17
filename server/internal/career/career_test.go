@@ -29,8 +29,11 @@ func fakeAI(prompts *[]string) func(context.Context, string, string) (string, in
 				n++
 				if i < 6 {
 					qs = append(qs, fmt.Sprintf(`{"topic":"EF Core","kind":"mcq","q":"mcq %d","choices":["a","b","c","d"],"answer":"b","explain":"because"}`, n))
-				} else {
+				} else if i < 8 {
 					qs = append(qs, fmt.Sprintf(`{"topic":"C#","kind":"short","q":"short %d","answer":"a value type","explain":"why"}`, n))
+				} else {
+					lang := map[int]string{8: "sql", 9: "cobol"}[i] // an unknown language becomes C#
+					qs = append(qs, fmt.Sprintf(`{"topic":"C#","kind":"code","lang":"%s","q":"code %d","answer":"return -1;","explain":"why"}`, lang, n))
 				}
 			}
 			qs = append(qs, `{"kind":"mcq","q":"broken","choices":["a","b"],"answer":"E"}`) // dropped: no such choice
@@ -98,6 +101,10 @@ func TestCoach(t *testing.T) {
 		}
 	}
 
+	if c1, c2 := v.Open[8], v.Open[9]; c1.Kind != "code" || c1.Lang != "sql" || c2.Lang != "csharp" || v.Open[6].Lang != "" {
+		t.Fatalf("code questions: %+v %+v", c1, c2)
+	}
+
 	var got Question
 	mcq, short := v.Open[0], v.Open[6]
 	if c := do("POST", "/api/career/answer", `{"id":"`+mcq.ID+`","given":"b"}`, &got); c != 200 || !got.Correct || got.Answer != "B" || got.Explain == "" {
@@ -113,14 +120,21 @@ func TestCoach(t *testing.T) {
 	if c := do("POST", "/api/career/answer", `{"id":"`+short.ID+`","given":"a struct is a value type"}`, &got); c != 200 || !got.Correct || got.Feedback != "right" {
 		t.Fatalf("short: %d %+v", c, got)
 	}
+	code := v.Open[8]
+	if c := do("POST", "/api/career/answer", `{"id":"`+code.ID+`","given":"SELECT 1\nFROM t"}`, &got); c != 200 || !got.Correct || got.Lang != "sql" {
+		t.Fatalf("code: %d %+v", c, got)
+	}
+	if p := prompts[len(prompts)-1]; !strings.Contains(p, "LANGUAGE: sql") {
+		t.Fatalf("grading prompt lacks the language: %s", p)
+	}
 	idle()
 	do("GET", "/api/career", "", &v)
-	if len(v.Open) != goal || v.Today != 3 || v.Total != 3 || v.Right != 2 || v.Topics[0].Asked != 2 || v.Topics[0].Right != 1 {
+	if len(v.Open) != goal || v.Today != 4 || v.Total != 4 || v.Right != 3 || v.Topics[0].Asked != 2 || v.Topics[0].Right != 1 {
 		t.Fatalf("after answers: open %d, today %d, total %d, right %d, topics %+v", len(v.Open), v.Today, v.Total, v.Right, v.Topics)
 	}
 	var hist []Question
 	do("GET", "/api/career/history", "", &hist)
-	if len(hist) != 3 || hist[0].ID != short.ID || hist[0].Given == "" {
+	if len(hist) != 4 || hist[0].ID != code.ID || hist[1].ID != short.ID || hist[1].Given == "" {
 		t.Fatalf("history %+v", hist)
 	}
 

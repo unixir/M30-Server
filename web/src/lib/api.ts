@@ -148,18 +148,34 @@ export async function uploadFiles(files: File[], dir: string, onDone?: () => voi
   onDone?.()
 }
 
-/** Shrinks an image to at most `max` px on the long side, as JPEG. Claude reads screenshots at 1568 px. */
+const AS_IS = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+
+/** Shrinks an image to at most `max` px on the long side, as JPEG. Claude reads screenshots at 1568 px.
+ *  An image already small enough is sent as it is: some browsers (privacy modes) hand back a blank canvas. */
 export const shrink = (f: File, max = 1568) => new Promise<{ type: string; data: string; url: string }>((done, fail) => {
   const img = new Image()
   const src = URL.createObjectURL(f)
   img.onload = () => {
-    const k = Math.min(1, max / Math.max(img.width, img.height))
-    const c = document.createElement('canvas')
-    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k)
-    c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
-    const url = c.toDataURL('image/jpeg', 0.85)
     URL.revokeObjectURL(src)
-    done({ type: 'image/jpeg', data: url.split(',')[1], url })
+    const k = Math.min(1, max / Math.max(img.width, img.height))
+    if (k === 1 && AS_IS.includes(f.type) && f.size <= 3.5e6) { // 4 of these, base64, stay under the server's 24 MB
+      const r = new FileReader()
+      r.onload = () => { const url = r.result as string; done({ type: f.type, data: url.split(',')[1], url }) }
+      r.onerror = () => fail(new Error(`couldn't read ${f.name}`))
+      return r.readAsDataURL(f)
+    }
+    try {
+      const c = document.createElement('canvas')
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k)
+      const g = c.getContext('2d')!
+      g.drawImage(img, 0, 0, c.width, c.height)
+      const px = g.getImageData(0, 0, c.width, c.height).data
+      if (px.every((v, i) => v === px[i % 4])) throw new Error('blank')
+      const url = c.toDataURL('image/jpeg', 0.85)
+      done({ type: 'image/jpeg', data: url.split(',')[1], url })
+    } catch {
+      fail(new Error(`Your browser gave a blank copy of ${f.name} (a privacy setting may block reading images). Try a smaller screenshot or another browser.`))
+    }
   }
   img.onerror = () => { URL.revokeObjectURL(src); fail(new Error(`${f.name} is not an image`)) }
   img.src = src

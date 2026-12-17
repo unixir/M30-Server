@@ -28,7 +28,7 @@ const (
 	goal     = 10 // questions open at once, and the daily target
 	poolMin  = 5  // spare questions kept ready, so an answered one is replaced at once
 	day      = "2006-01-02"
-	maxGiven = 1000
+	maxGiven = 4000 // room for a code answer
 )
 
 type Service struct {
@@ -52,7 +52,8 @@ type Topic struct {
 type Question struct {
 	ID       string    `json:"id"`
 	Topic    string    `json:"topic"`
-	Kind     string    `json:"kind"` // "mcq" or "short" (a one-line answer)
+	Kind     string    `json:"kind"`           // "mcq", "short" (a one-line answer) or "code" (written in Lang)
+	Lang     string    `json:"lang,omitempty"` // code: one of langs
 	Q        string    `json:"q"`
 	Choices  []string  `json:"choices,omitempty"`
 	Answer   string    `json:"answer,omitempty"` // mcq: the right choice's letter; short: a model answer
@@ -326,7 +327,7 @@ func (s *Service) answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Given = strings.TrimSpace(in.Given); in.Given == "" || len(in.Given) > maxGiven {
-		httpx.Error(w, 400, "write an answer (up to 1000 characters)")
+		httpx.Error(w, 400, "write an answer (up to 4000 characters)")
 		return
 	}
 	s.mu.Lock()
@@ -349,6 +350,9 @@ func (s *Service) answer(w http.ResponseWriter, r *http.Request) {
 			Feedback string `json:"feedback"`
 		}
 		p := fmt.Sprintf("QUESTION: %s\nMODEL ANSWER: %s\nTHEIR ANSWER: %s\n", q.Q, q.Answer, q.Given)
+		if q.Kind == "code" {
+			p = "LANGUAGE: " + q.Lang + "\n" + p
+		}
 		a, err := s.askAI(ctx, st.AI, gradeSystem, p)
 		if err == nil {
 			err = decode(a, &g)
@@ -516,7 +520,14 @@ func (s *Service) questions(ctx context.Context, st State) ([]Question, error) {
 			if len(q.Choices) < 2 || len(q.Choices) > 6 || len(q.Answer) != 1 || int(q.Answer[0]-'A') >= len(q.Choices) || q.Answer[0] < 'A' {
 				continue
 			}
-		} else if q.Kind = "short"; q.Answer == "" {
+		} else if q.Kind == "code" {
+			if !slices.Contains(langs, q.Lang) {
+				q.Lang = "csharp"
+			}
+			if q.Answer == "" {
+				continue
+			}
+		} else if q.Kind, q.Lang = "short", ""; q.Answer == "" {
 			continue
 		}
 		if q.Q == "" {
@@ -661,14 +672,20 @@ Reply with JSON only: {"topics":[{"name":"ASP.NET Core middleware","why":"one li
 - level: your honest estimate of their skill now: 0 new, 1 basic, 2 working, 3 strong. Quiz results outweigh the resume.
 - lacking: under 120 words, plain English: where they are weakest and what to study this week, in order. Be direct and encouraging.`
 
+// langs are the code editor's languages on the page.
+var langs = []string{"csharp", "sql", "typescript", "javascript"}
+
 const questionsSystem = `You write daily practice questions for one developer preparing for full-stack .NET interviews.
-Reply with JSON only: {"questions":[{"topic":"a topic name from the plan","kind":"mcq","q":"...","choices":["...","...","...","..."],"answer":"B","explain":"one or two lines"},{"topic":"...","kind":"short","q":"... (answerable in one line)","answer":"a model answer","explain":"one or two lines"}]}
-- Exactly 10 questions: about 6 "mcq" (4 choices, answer is the right choice's letter) and 4 "short".
+Reply with JSON only: {"questions":[{"topic":"a topic name from the plan","kind":"mcq","q":"...","choices":["...","...","...","..."],"answer":"B","explain":"one or two lines"},{"topic":"...","kind":"short","q":"...","answer":"a model answer","explain":"one or two lines"},{"topic":"...","kind":"code","lang":"csharp","q":"...","answer":"model code","explain":"one or two lines"}]}
+- Exactly 10 questions: about 5 "mcq" (4 choices, answer is the right choice's letter), 3 "short" and 2 "code".
+- "short": asks exactly ONE thing, answerable in one sentence of under 20 words. Never two questions joined with "and", "also" or a second "?".
+- "code": asks them to write a small function, query or component (under 25 lines). lang is one of: csharp, sql, typescript, javascript. Say in q what to write (the method signature or table columns), so they need not guess.
+- State every condition the answer depends on: input size and range, sorted or not and in which order, duplicates or not, gaps or not, nulls or empty input, what to return when nothing is found, the .NET or SQL version when it matters. E.g. not "given a sorted array, find a target" but "given an int[] sorted ascending with distinct values (gaps allowed), return the index of target or -1".
 - Mostly the topics with low levels and the topics of recent misses; a few on strong topics to keep them fresh.
-- Practical, the way real interviews ask: code behaviour, trade-offs, debugging, "what happens when". Short code snippets are fine.
+- Practical, the way real interviews ask: code behaviour, trade-offs, debugging, "what happens when". Short code snippets are fine; put them in fenced code blocks.
 - Never repeat or rephrase an earlier question. Exactly one right choice in each mcq.`
 
-const gradeSystem = `You grade one short answer to an interview question. Be fair: accept answers that are right in substance even when brief or worded differently; reject wrong or empty ones.
+const gradeSystem = `You grade one short answer to an interview question. Be fair: accept answers that are right in substance even when brief or worded differently; reject wrong or empty ones. For code (a LANGUAGE is given), judge whether the logic is right and handles the stated conditions; ignore small syntax slips a compiler would catch.
 Reply with JSON only: {"correct":true,"feedback":"one or two lines: what was right, and what was missing or wrong"}`
 
 const chatSystem = `You are the career coach and tutor of one developer moving into a full-stack .NET job. Use what you know about them below. Answer in plain English, under 300 words: short paragraphs and "-" lists, **bold**, and fenced code blocks when they help, but no headings or tables. When they ask what to study, be specific and practical; when they seem unmotivated, keep it short and give one small next step.`
