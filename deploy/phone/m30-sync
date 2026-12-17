@@ -9,12 +9,16 @@ REL=https://github.com/unixir/M30-Server/releases/download/phone
 BIN=/usr/local/bin/m30cloud
 VER=/srv/m30-version   # commit the running binary was built from (deploy.sh writes it too)
 BAD=/srv/m30-version.bad  # a build that failed its health check: not retried
+USB=/srv/m30-version.usb  # written by deploy.sh, see update()
 log() { echo "$(date '+%Y/%m/%d %H:%M:%S') m30-sync: $*"; }
 
 update() {
   local new old i
   new=$(curl -sfL -m 30 "$REL/version") || return
-  [ -n "$new" ] && [ "$new" != "$(cat $VER 2>/dev/null)" ] && [ "$new" != "$(cat $BAD 2>/dev/null)" ] || return
+  # USB: the GitHub build that was current at the last deploy.sh. It is older than (or the same as) what deploy.sh
+  # installed, so it never replaces it; the next push to master does.
+  [ -n "$new" ] && [ "$new" != "$(cat $VER 2>/dev/null)" ] && [ "$new" != "$(cat $BAD 2>/dev/null)" ] &&
+    [ "$new" != "$(cat $USB 2>/dev/null)" ] || return
   if ! curl -sfL -m 900 -o $BIN.new "$REL/m30cloud" ||
      ! echo "$(curl -sfL -m 30 "$REL/m30cloud.sha256")  $BIN.new" | sha256sum -c --status; then
     log "download of $new failed or checksum mismatch, retrying next round"; rm -f $BIN.new; return

@@ -14,6 +14,8 @@ win() { cygpath -m "$1" 2>/dev/null || echo "$1"; }   # adb.exe wants Windows pa
 if command -v dotnet >/dev/null; then (cd server/cscheck && dotnet publish -c Release -o ../internal/career/cscheck --nologo -v q); else echo "No .NET SDK: building without the C# checker"; fi
 (cd server && go test ./... && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$(win "$OUT")/m30cloud" ./cmd/m30cloud)
 
+# The GitHub build current now is older than this one (or the same): m30-sync must not swap it in.
+REL_NOW=$(curl -sfL -m 20 https://github.com/unixir/M30-Server/releases/download/phone/version || true)
 adb push "$(win "$OUT/m30cloud")" /data/local/tmp/m30cloud
 adb push "$(win deploy/phone/m30-start)" /data/local/tmp/m30-start
 adb push "$(win deploy/phone/m30-boot.sh)" /data/local/tmp/m30-boot.sh
@@ -25,7 +27,7 @@ adb shell 'su -c "
   B=/data/debian/usr/local/bin
   cp /data/local/tmp/m30cloud \$B/m30cloud && cp /data/local/tmp/m30-start \$B/m30-start && chmod 755 \$B/m30cloud \$B/m30-start
   cp /data/local/tmp/m30-sync \$B/m30-sync && chmod 755 \$B/m30-sync
-  echo '"$(git rev-parse HEAD)"' > /data/srv/m30-version  # m30-sync replaces this build only once master moves on
+  echo '"$(git rev-parse HEAD)"' > /data/srv/m30-version && echo '"$REL_NOW"' > /data/srv/m30-version.usb
   cp /data/local/tmp/m30-boot.sh /data/adb/service.d/m30-boot.sh && chmod 755 /data/adb/service.d/m30-boot.sh
   # US-1 Mini: restart its loop, and the model only when the launcher changed (reloading takes a while)
   cmp -s /data/local/tmp/m30-mini.sh /data/adb/m30-mini.sh || { kill \$(cat /data/srv/models/mini.pid 2>/dev/null) 2>/dev/null; pkill -x llama-server; }
