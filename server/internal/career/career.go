@@ -37,6 +37,7 @@ type Service struct {
 	US1        string // UniSense-1 on the owner's PC, used when picked and up
 	US1Dir     string // US-1's learned instructions, and its work log that Improve has Claude review
 	Claude     func(ctx context.Context, system, prompt string) (string, int, int, error)
+	ToolDir    string // the C# tool is unpacked here: readable by the sandbox user, writable only by root
 
 	mu      sync.Mutex // guards state.json and the fields below
 	busy    string     // what the AI is doing in the background, shown on the page
@@ -148,6 +149,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("DELETE /api/career/log", admin(s.deleteLog))
 	mux.Handle("POST /api/career/ask", admin(s.ask))
 	mux.Handle("POST /api/career/check", admin(s.check))
+	mux.Handle("POST /api/career/runcode", admin(s.run))
 }
 
 // ---------- the page ----------

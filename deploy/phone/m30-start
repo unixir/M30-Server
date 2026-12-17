@@ -2,7 +2,12 @@
 # Runs inside the Debian chroot at boot: sshd, tailscaled, m30cloud. Restarts what dies. No Docker.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 umask 022  # Android init leaves umask 000; sshd rejects a world-writable /run/sshd
-mkdir -p /run/sshd /run/tailscale /srv/m30 /srv/tailscale
+mkdir -p /run/sshd /run/tailscale /srv/m30 /srv/tailscale /var/lib/m30cloud
+# Sandbox for code run from the app (internal/career/sandbox_linux.go): its own user, uid in Android's OEM range and
+# in no network group (so no internet). It must not read /srv (data, tokens, keys) or use Tailscale's socket.
+id -u coderun >/dev/null 2>&1 || useradd -r -u 2950 -U -M -d /nonexistent -s /usr/sbin/nologin coderun
+chmod 700 /srv /run/tailscale
+export M30_TOOLS_DIR=/var/lib/m30cloud  # the C# tool is unpacked here: readable by coderun, writable by root only
 # Loopback only: the sole way in is Tailscale (userspace mode hands tailnet traffic to localhost).
 export M30_ADDR=127.0.0.1:8080 M30_FTP_ADDR=127.0.0.1:2121
 export M30_MOVIES=/srv/m30/users/unixir/drive/Movies  # inside the Drive so it can be browsed there

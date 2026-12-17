@@ -1,4 +1,4 @@
-import { Check, Flame, GraduationCap, History, MessageSquare, NotebookPen, RefreshCw, Save, Send, Target, Trash2, X } from 'lucide-react'
+import { Check, Flame, Play, SquareTerminal, GraduationCap, History, MessageSquare, NotebookPen, RefreshCw, Save, Send, Target, Trash2, X } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
@@ -107,6 +107,14 @@ function Question({ n, q, onDone }: { n: number; q: Q; onDone: (q: Q) => void })
     send(given)
   }
   const edit = (v: string) => { setGiven(v); setErrs(null); setNoCheck('') }
+  // Run (C# only): compiled and run on the M30 in a sandbox, output shown here. Nothing is submitted.
+  const [ran, setRan] = useState<RunResult | null>(null)
+  const [running, setRunning] = useState(false)
+  const run = async () => {
+    if (!given.trim() || running) return
+    setRunning(true)
+    try { setRan(await api<RunResult>('/api/career/runcode', { body: { lang, code: given } })) } catch (e) { toast((e as Error).message, 'err') } finally { setRunning(false) }
+  }
   return (
     <div className="rounded-2xl bg-white/[0.04] p-4">
       <div className="mb-1 flex items-center gap-2 text-xs text-zinc-500"><span className="font-semibold text-zinc-400">{n}.</span><span className="rounded-full bg-white/10 px-2 py-0.5">{q.topic}</span>{q.kind === 'short' && <span>one-line answer</span>}{q.kind === 'code' && <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-violet-200">write code · {langName(q.lang)}</span>}</div>
@@ -129,16 +137,18 @@ function Question({ n, q, onDone }: { n: number; q: Q; onDone: (q: Q) => void })
             <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/[0.07] p-3 text-sm">
               {errs ? <>
                 <div className="mb-1 font-medium text-rose-200">{errs.length} error{errs.length === 1 ? '' : 's'}: fix {errs.length === 1 ? 'it' : 'them'}, or submit as it is</div>
-                <ul className="space-y-0.5 text-zinc-300">
-                  {errs.map((e, i) => <li key={i}><span className="text-zinc-500">Line {e.line}, col {e.col}:</span> {e.msg} {e.code !== 'syntax' && <span className="text-xs text-zinc-600">{e.code}</span>}</li>)}
-                </ul>
+                <Errors errs={errs} />
               </> : <div className="text-rose-200">Couldn’t check it: {noCheck}</div>}
               <Button className="mt-2" loading={!!busy} onClick={() => send(given)}>Submit anyway</Button>
             </div>
           )}
+          {ran && <Output r={ran} />}
+          <div className="flex flex-wrap gap-2">
+          {lang === 'csharp' && <Button icon={<Play className="size-4" />} loading={running} disabled={!given.trim()} onClick={run} title="Compile and run it on the M30 and show what it prints">{running ? 'Running…' : 'Run'}</Button>}
           {checkable
             ? <Button variant="primary" loading={checking || !!busy} disabled={!given.trim()} onClick={checkAndSend}>{checking ? 'Compiling…' : `Compile & submit ${langName(q.lang)}`}</Button>
             : <Button variant="primary" loading={!!busy} disabled={!given.trim()} onClick={() => send(given)}>Submit {langName(q.lang)}</Button>}
+          </div>
           {checkable && !errs && !noCheck && <p className="text-xs text-zinc-500">{lang === 'csharp' ? 'Compiled on the M30 first (a few seconds); names your code only assumes, like an Order class, are fine.' : 'Checked for syntax errors first (not types).'}</p>}
         </div>
       ) : (
@@ -148,6 +158,33 @@ function Question({ n, q, onDone }: { n: number; q: Q; onDone: (q: Q) => void })
         </form>
       )}
       {busy && q.kind !== 'mcq' && <p className="mt-2 text-xs text-zinc-500">Checking your answer…</p>}
+    </div>
+  )
+}
+
+type RunResult = { errors?: CodeError[]; output: string; exit: number; timedOut: boolean; cut: boolean; ms: number }
+
+function Errors({ errs }: { errs: CodeError[] }) {
+  return (
+    <ul className="space-y-0.5 text-zinc-300">
+      {errs.map((e, i) => <li key={i}><span className="text-zinc-500">Line {e.line}, col {e.col}:</span> {e.msg} {e.code !== 'syntax' && <span className="text-xs text-zinc-600">{e.code}</span>}</li>)}
+    </ul>
+  )
+}
+
+// What a Run printed, like a console.
+function Output({ r }: { r: RunResult }) {
+  const status = r.errors ? 'didn’t compile' : r.timedOut ? 'stopped: it ran too long (an endless loop?)' : r.exit === 0 ? 'finished' : `ended with exit code ${r.exit}`
+  return (
+    <div className="rounded-xl border border-white/10 bg-black/40 p-3 text-sm" aria-live="polite">
+      <div className={cx('mb-1 flex items-center gap-1.5 text-xs', r.exit === 0 && !r.timedOut ? 'text-zinc-500' : 'text-rose-300')}>
+        <SquareTerminal className="size-3.5" />Output · {status} · {(r.ms / 1000).toFixed(1)} s
+      </div>
+      {r.errors ? <Errors errs={r.errors} /> : (
+        <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-zinc-200">
+          {r.output || '(no output: add a line that uses your code, e.g. Console.WriteLine(Sum([1, 2, 3])))'}{r.cut && '\n… cut here: it printed more than 64 KB'}
+        </pre>
+      )}
     </div>
   )
 }
