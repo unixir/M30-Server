@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // User runs the code: created by m30-start with uid 2950 (Android's OEM-reserved range, so no app gets it). It is in
@@ -174,8 +176,8 @@ func (a *App) dial(ctx context.Context, addr string) (net.Conn, error) {
 	ch := make(chan res, 1)
 	go func() {
 		runtime.LockOSThread() // never unlocked: see start
-		if _, _, e := syscall.RawSyscall(syscall.SYS_SETNS, a.ns.f.Fd(), syscall.CLONE_NEWNET, 0); e != 0 {
-			ch <- res{nil, e}
+		if err := unix.Setns(int(a.ns.f.Fd()), unix.CLONE_NEWNET); err != nil {
+			ch <- res{nil, err}
 			return
 		}
 		var d net.Dialer
