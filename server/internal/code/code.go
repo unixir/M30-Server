@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io/fs"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path"
@@ -18,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,11 +36,12 @@ type Service struct {
 
 	mu       sync.Mutex
 	restored map[string]string // project -> hash of its project files at the last good restore
+	app      *app              // the web API started with Start, if any
 }
 
 var (
 	nameRe    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,59}$`) // a folder name; dotnet new makes . and - fit a namespace
-	templates = map[string]bool{"console": true, "classlib": true, "xunit": true, "python": true}
+	templates = map[string]bool{"console": true, "classlib": true, "xunit": true, "webapi": true, "python": true, "pyapi": true}
 	actions   = map[string]string{"build": "build", "run": "run", "test": "test"}
 )
 
@@ -69,6 +72,11 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("DELETE /api/code/{name}/folder", admin(s.project(s.rmdir)))
 	mux.Handle("POST /api/code/{name}/move", admin(s.project(s.move)))
 	mux.Handle("POST /api/code/{name}/run", admin(s.project(s.run)))
+	mux.Handle("POST /api/code/{name}/start", admin(s.project(s.start)))
+	mux.Handle("POST /api/code/{name}/stop", admin(s.project(s.stop)))
+	mux.Handle("GET /api/code/{name}/app", admin(s.project(s.appState)))
+	mux.Handle("POST /api/code/{name}/send", admin(s.project(s.send)))
+	sandbox.KillAll() // apps the last server started outlive it in their own networks
 }
 
 // project checks the {name} in the URL names an existing project and passes its source folder on.
@@ -155,7 +163,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !nameRe.MatchString(in.Name) || !templates[in.Template] {
-		httpx.Error(w, http.StatusBadRequest, "a name of letters, digits and _ (starting with a letter), and a template: console, classlib, xunit or python")
+		httpx.Error(w, http.StatusBadRequest, "a name of letters, digits and _ (starting with a letter), and a template: console, classlib, xunit, webapi, python or pyapi")
 		return
 	}
 	src := filepath.Join(s.Dir, in.Name)
@@ -163,8 +171,8 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusConflict, "there is already a project called "+in.Name)
 		return
 	}
-	if in.Template == "python" {
-		if err := createPython(src); err != nil {
+	if strings.HasPrefix(in.Template, "py") {
+		if err := createPython(src, in.Template); err != nil {
 			os.RemoveAll(src)
 			httpx.Error(w, http.StatusInternalServerError, err.Error())
 			return
@@ -186,7 +194,12 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	res, err := sandbox.Run(r.Context(), s.opts(work, false, ""), dotnet, "new", in.Template, "-n", in.Name, "-o", ".", "--no-restore")
+	args := []string{"new", in.Template, "-n", in.Name, "-o", ".", "--no-restore"}
+	if in.Template == "webapi" { // the template finds a free port by opening a socket, which the sandbox refuses (it would write 0)
+		port := 5000 + rand.IntN(300)
+		args = append(args, "--kestrelHttpPort", strconv.Itoa(port), "--kestrelHttpsPort", strconv.Itoa(port+2000))
+	}
+	res, err := sandbox.Run(r.Context(), s.opts(work, false, ""), dotnet, args...)
 	if err == nil && res.Exit != 0 {
 		err = errors.New("dotnet new failed: " + strings.TrimSpace(res.Output))
 	}
@@ -223,6 +236,7 @@ func copySources(from, to string) error {
 }
 
 func (s *Service) remove(w http.ResponseWriter, r *http.Request, name, src string) {
+	s.stopApp(name)
 	if err := os.RemoveAll(src); err != nil {
 		httpx.Error(w, http.StatusInternalServerError, err.Error())
 		return

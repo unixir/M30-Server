@@ -1,7 +1,7 @@
 import { redo, undo } from '@codemirror/commands'
 import type { EditorView } from '@codemirror/view'
-import { ChevronDown, ChevronRight, ChevronsDownUp, Code2, FilePlus2, FileText, Files, FlaskConical, Folder, FolderOpen, FolderPlus, Hammer, Pencil, Play, Plus, RefreshCw, Trash2, X } from 'lucide-react'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown, ChevronRight, ChevronsDownUp, Code2, FilePlus2, FileText, Files, FlaskConical, Folder, FolderOpen, FolderPlus, Hammer, Pencil, Play, Plus, RefreshCw, Send, Server, Square, Trash2, X } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, Card, cx, Empty, Input, Modal, PageHeader, PromptModal, Spinner, toast } from '../components/ui'
@@ -10,15 +10,46 @@ import { api, bytes, useApi } from '../lib/api'
 const CodeEditor = lazy(() => import('../components/CodeEditor'))
 
 type Project = { name: string; updated: string }
-type Result = { step: 'restore' | 'build' | 'run' | 'test'; output: string; exit: number; timedOut: boolean; cut: boolean; ms: number }
+type Result = { step: 'restore' | 'build' | 'run' | 'test' | 'start'; output: string; exit: number; timedOut: boolean; cut: boolean; ms: number }
 type Doc = { saved: string | null; draft: string; binary?: number } // saved null = loading
 type Node = { name: string; path: string; dir: boolean; kids: Node[] }
+type AppState = { running: boolean; exit: number; log: string; cut: boolean; since?: string; other?: string }
+type HttpReq = { method: string; url: string; headers: [string, string][]; body: string }
+type Sent = { req: string; res?: { status: number; statusText: string; headers: [string, string][]; body: string; cut: boolean; ms: number }; err?: string }
+
+// parseHttp reads a .http file as VS Code's REST Client and Visual Studio do: @name = value variables used as
+// {{name}}, requests split by ###, a request line, headers, a blank line, then the body.
+// shortcut: no {{$guid}}-style dynamic variables or environments; add them if .http files start using them.
+function parseHttp(text: string): HttpReq[] {
+  const lines = text.split(/\r?\n/)
+  const vars: Record<string, string> = {}
+  for (const l of lines) { const m = /^@([\w.-]+)\s*=\s*(.*?)\s*$/.exec(l); if (m) vars[m[1]] = m[2] }
+  const sub = (v: string) => { for (let i = 0; i < 5 && v.includes('{{'); i++) v = v.replace(/{{\s*([\w.-]+)\s*}}/g, (all, k: string) => vars[k] ?? all); return v }
+  const out: HttpReq[] = []
+  let cur: HttpReq | null = null, inBody = false, body: string[] = []
+  const end = () => { if (cur) { cur.body = sub(body.join('\n').trimEnd()); out.push(cur) } cur = null; inBody = false; body = [] }
+  for (const l of lines) {
+    const comment = /^\s*(#|\/\/)/.test(l)
+    if (l.startsWith('###')) end()
+    else if (!cur) {
+      if (!l.trim() || comment || l.startsWith('@')) continue
+      const m = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)(?:\s+HTTP\/[\d.]+)?\s*$/i.exec(l.trim())
+      if (m) cur = { method: m[1].toUpperCase(), url: sub(m[2]), headers: [], body: '' }
+      else if (/^(https?:\/\/|{{)\S*$/.test(l.trim())) cur = { method: 'GET', url: sub(l.trim()), headers: [], body: '' }
+    } else if (!inBody) {
+      if (!l.trim()) inBody = true
+      else if (!comment) { const h = /^([\w-]+)\s*:\s*(.*)$/.exec(l); if (h) cur.headers.push([h[1], sub(h[2])]) }
+    } else body.push(l)
+  }
+  end()
+  return out
+}
 
 const EXT: Record<string, [lang: string, label: string]> = {
   cs: ['csharp', 'C#'], csx: ['csharp', 'C#'], ts: ['typescript', 'TypeScript'], tsx: ['typescript', 'TypeScript React'], js: ['javascript', 'JavaScript'], jsx: ['javascript', 'JavaScript React'],
   sql: ['sql', 'SQL'], json: ['json', 'JSON'], css: ['css', 'CSS'], scss: ['css', 'SCSS'], html: ['html', 'HTML'], cshtml: ['html', 'Razor'], razor: ['html', 'Razor'],
   csproj: ['xml', 'XML'], fsproj: ['xml', 'XML'], props: ['xml', 'XML'], targets: ['xml', 'XML'], xml: ['xml', 'XML'], config: ['xml', 'XML'], slnx: ['xml', 'XML'], resx: ['xml', 'XML'],
-  md: ['text', 'Markdown'], sln: ['text', 'Solution'], py: ['python', 'Python'], txt: ['text', 'Plain Text'], toml: ['text', 'TOML'],
+  md: ['text', 'Markdown'], sln: ['text', 'Solution'], http: ['text', 'HTTP'], py: ['python', 'Python'], txt: ['text', 'Plain Text'], toml: ['text', 'TOML'],
 }
 const extOf = (f: string) => f.slice(f.lastIndexOf('.') + 1).toLowerCase()
 const langOf = (f: string) => EXT[extOf(f)] ?? ['text', 'Plain Text']
@@ -29,7 +60,7 @@ const isProj = (f: string) => /\.(cs|fs|vb)proj$/i.test(f)
 const isPyMain = (f: string) => /\.py$/i.test(f) && !/(^|\/)test_[^/]*$|_test\.py$/i.test(f) // a .py file Run can start
 
 // File icon colours, roughly VS Code's Seti theme.
-const ICON: Record<string, string> = { cs: '#a074c4', csproj: '#a074c4', sln: '#a074c4', slnx: '#a074c4', json: '#cbcb41', ts: '#519aba', tsx: '#519aba', js: '#cbcb41', jsx: '#519aba', css: '#519aba', html: '#e37933', cshtml: '#e37933', razor: '#e37933', md: '#519aba', py: '#519aba', sql: '#f55385', xml: '#e37933', config: '#6d8086' }
+const ICON: Record<string, string> = { cs: '#a074c4', csproj: '#a074c4', sln: '#a074c4', slnx: '#a074c4', json: '#cbcb41', ts: '#519aba', tsx: '#519aba', js: '#cbcb41', jsx: '#519aba', css: '#519aba', html: '#e37933', cshtml: '#e37933', razor: '#e37933', md: '#519aba', http: '#e37933', py: '#519aba', sql: '#f55385', xml: '#e37933', config: '#6d8086' }
 
 function tree(files: string[], dirs: string[]): Node[] {
   const root: Node = { name: '', path: '', dir: true, kids: [] }
@@ -84,9 +115,11 @@ function NewProject({ open, onClose, onMade }: { open: boolean; onClose: () => v
         <Input autoFocus aria-label="Project name" placeholder="Project name, e.g. Shop.API" value={name} onChange={(e) => setName(e.target.value)} pattern="[A-Za-z][A-Za-z0-9_.\-]{0,59}" title="Letters, digits, _ . and -, starting with a letter" required />
         <select aria-label="Template" value={template} onChange={(e) => setTemplate(e.target.value)} className="h-10 w-full rounded-2xl border border-white/10 bg-zinc-900 px-3 text-sm text-zinc-100">
           <option value="console">Console app</option>
+          <option value="webapi">ASP.NET Core Web API</option>
           <option value="classlib">Class library</option>
           <option value="xunit">xUnit tests</option>
           <option value="python">Python app (with unittest tests)</option>
+          <option value="pyapi">Python web API (FastAPI)</option>
         </select>
         <div className="flex justify-end gap-2">
           <Button type="button" onClick={onClose}>Cancel</Button>
@@ -116,7 +149,10 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
   const [prompt, setPrompt] = useState<null | { kind: 'file' | 'folder' | 'rename'; initial: string }>(null)
   const [startup, setStartup] = useState(() => localStorage.getItem(`code-project:${name}`) ?? '')
   const [input, setInput] = useState('')
-  const [panel, setPanel] = useState<'output' | 'input' | null>('output')
+  const [panel, setPanel] = useState<'output' | 'input' | 'app' | 'response' | null>('output')
+  const [appState, setAppState] = useState<AppState | null>(null)
+  const [sent, setSent] = useState<Sent | null>(null)
+  const [sending, setSending] = useState(false)
   const [running, setRunning] = useState<string | null>(null)
   const [result, setResult] = useState<Result | null>(null)
   const [cursor, setCursor] = useState({ line: 1, col: 1 })
@@ -143,7 +179,7 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
   useEffect(() => {
     if (!data || !first.current) return
     first.current = false
-    const f = files.find((x) => baseName(x) === 'Program.cs') ?? files.find((x) => x.endsWith('.cs')) ?? files[0]
+    const f = files.find((x) => baseName(x) === 'Program.cs') ?? files.find((x) => x === 'main.py') ?? files.find((x) => x.endsWith('.cs')) ?? files[0]
     if (f) openFile(f)
   }, [data]) // eslint-disable-line react-hooks/exhaustive-deps -- once, when the files arrive
 
@@ -168,6 +204,36 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
     setRunning(action)
     setPanel('output')
     try { setResult(await api<Result>(`${base}/run`, { body: { action, input, project: startup } })) } catch (e) { toast((e as Error).message, 'err') } finally { setRunning(null) }
+  }
+  // The app Start keeps running (a web API): polled while it runs.
+  const poll = useCallback(() => api<AppState>(`${base}/app`).then(setAppState).catch(() => {}), [base])
+  useEffect(() => { poll() }, [poll])
+  useEffect(() => {
+    if (!appState?.running) return
+    const t = setInterval(poll, 1500)
+    return () => clearInterval(t)
+  }, [appState?.running, poll])
+  const appRunning = !!appState?.running
+  const startApp = async () => {
+    if (running || !(await saveAll())) return
+    setRunning('start')
+    try {
+      const r = await api<Result>(`${base}/start`, { body: { project: startup } })
+      if (r.step === 'start' && r.exit === 0) setPanel('app')
+      else { setResult(r); setPanel('output') }
+      await poll()
+    } catch (e) { toast((e as Error).message, 'err') } finally { setRunning(null) }
+  }
+  const stopApp = async () => {
+    try { await api(`${base}/stop`, { method: 'POST' }); await poll() } catch (e) { toast((e as Error).message, 'err') }
+  }
+  const isHttp = !!active && extOf(active) === 'http' && doc?.saved != null
+  const reqs = useMemo(() => (isHttp && doc ? parseHttp(doc.draft) : []), [isHttp, doc])
+  const send = async (r: HttpReq) => {
+    const label = `${r.method} ${r.url}`
+    setSending(true)
+    setPanel('response')
+    try { setSent({ req: label, res: await api<Sent['res']>(`${base}/send`, { body: r }) }) } catch (e) { setSent({ req: label, err: (e as Error).message }) } finally { setSending(false) }
   }
   const keys = (e: React.KeyboardEvent) => {
     const mod = e.ctrlKey || e.metaKey
@@ -243,6 +309,9 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
         <div className="ml-auto flex items-center gap-0.5">
           <button className={iconBtn} title={py ? 'Check syntax (Ctrl+Shift+B)' : 'Build (Ctrl+Shift+B)'} aria-label="Build" disabled={!!running} onClick={() => run('build')}>{running === 'build' ? <Spinner className="size-4" /> : <Hammer className="size-4" />}</button>
           <button className={iconBtn} title="Test" aria-label="Test" disabled={!!running} onClick={() => run('test')}>{running === 'test' ? <Spinner className="size-4" /> : <FlaskConical className="size-4" />}</button>
+          {appRunning
+            ? <button className={cx(iconBtn, 'text-[#f48771]')} title="Stop the app" aria-label="Stop the app" onClick={stopApp}><Square className="size-3.5 fill-current" /></button>
+            : <button className={iconBtn} title="Start: keeps it running, for web APIs (requests in .http files reach it)" aria-label="Start the app" disabled={!!running} onClick={startApp}>{running === 'start' ? <Spinner className="size-4" /> : <Server className="size-4" />}</button>}
           <button className="flex h-7 cursor-pointer items-center gap-1 rounded bg-[#0e639c] px-2.5 text-[13px] text-white hover:bg-[#1177bb] disabled:opacity-50" title="Run (Ctrl+Enter)" disabled={!!running} onClick={() => run('run')}>
             {running === 'run' ? <Spinner className="size-3.5" /> : <Play className="size-3.5 fill-current" />}Run
           </button>
@@ -295,6 +364,17 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
             {active.split('/').map((part, i, all) => <span key={i} className="flex items-center gap-1">{i > 0 && <ChevronRight className="size-3" />}{i === all.length - 1 && <FileIcon f={active} />}{part}</span>)}
           </div>}
 
+          {/* Requests of a .http file */}
+          {isHttp && reqs.length > 0 && (
+            <div className={cx(bar, 'gap-1 overflow-x-auto border-b border-[#2b2b2b] bg-[#181818] px-2 py-1 [scrollbar-width:thin]')}>
+              {!appRunning && <span className="shrink-0 px-1 text-[12px] text-[#8b8b8b]">Start the app, then send:</span>}
+              {reqs.map((r, i) => (
+                <button key={i} disabled={sending} onClick={() => send(r)} title={`${r.method} ${r.url}`} className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded bg-[#2d2d2d] px-2 font-mono text-[12px] text-[#cccccc] hover:bg-[#3c3c3c] disabled:opacity-50">
+                  <Send className="size-3 text-[#3794ff]" /><span className="font-semibold text-[#4ec9b0]">{r.method}</span>{r.url.replace(/^https?:\/\/[^/]+/, '') || '/'}
+                </button>
+              ))}
+            </div>
+          )}
           {/* Editor */}
           <div className="min-h-0 flex-1">
             {!active ? <div className="grid h-full place-items-center p-6 text-center text-[#6e6e6e]"><div><Code2 className="mx-auto mb-3 size-12 opacity-40" />Open a file from the explorer.<div className="mt-2 text-xs">Ctrl+S save · Ctrl+Enter run · Ctrl+Shift+B build · Ctrl+F find · Ctrl+/ comment</div></div></div>
@@ -311,14 +391,16 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
           {/* Panel */}
           <div className={cx('flex shrink-0 flex-col border-t border-[#2b2b2b] bg-[#181818]', panel ? 'h-[32%] min-h-36' : '')}>
             <div className={cx(bar, 'h-8 gap-4 px-3 text-[11px] tracking-wide')}>
-              {(['output', 'input'] as const).map((p) => (
-                <button key={p} onClick={() => setPanel(panel === p ? null : p)} className={cx('h-full cursor-pointer border-b uppercase', panel === p ? 'border-[#e7e7e7] text-[#e7e7e7]' : 'border-transparent text-[#969696] hover:text-[#cccccc]')}>
-                  {p === 'output' ? 'Output' : `Input${input ? ' •' : ''}`}
+              {(['output', 'input', 'app', 'response'] as const).map((p) => (
+                <button key={p} onClick={() => setPanel(panel === p ? null : p)} className={cx('h-full shrink-0 cursor-pointer border-b uppercase', panel === p ? 'border-[#e7e7e7] text-[#e7e7e7]' : 'border-transparent text-[#969696] hover:text-[#cccccc]')}>
+                  {p === 'output' ? 'Output' : p === 'input' ? `Input${input ? ' •' : ''}` : p === 'app' ? <>App{appRunning && <span className="ml-1 inline-block size-1.5 rounded-full bg-[#89d185] align-middle" />}</> : 'Response'}
                 </button>
               ))}
               <button className={cx(iconBtn, 'ml-auto')} aria-label={panel ? 'Hide panel' : 'Show panel'} onClick={() => setPanel(panel ? null : 'output')}><ChevronDown className={cx('size-4 transition-transform', !panel && 'rotate-180')} /></button>
             </div>
             {panel === 'output' && <Output r={result} running={running} py={py} />}
+            {panel === 'app' && <AppLog s={appState} />}
+            {panel === 'response' && <Response s={sent} sending={sending} />}
             {panel === 'input' && <textarea aria-label="Program input" placeholder={py ? 'What input() reads, one line per call' : 'What Console.ReadLine reads, one line per call'} value={input} onChange={(e) => setInput(e.target.value)} className="min-h-0 flex-1 resize-none bg-[#1e1e1e] px-3 py-2 font-mono text-[13px] text-[#cccccc] outline-none" />}
           </div>
         </main>
@@ -328,6 +410,7 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
       <div className={cx(bar, 'h-6 gap-3 overflow-hidden whitespace-nowrap bg-[#007acc] px-2 text-[12px] text-white')}>
         <span className="flex items-center gap-1"><FolderOpen className="size-3.5" />{name}</span>
         {running && <span className="flex items-center gap-1"><Spinner className="size-3" />{running === 'build' ? (py ? 'Checking' : 'Building') : running === 'run' ? (py ? 'Running' : 'Building and running') : 'Testing'} on the M30…</span>}
+        {appRunning && <button className="flex cursor-pointer items-center gap-1" onClick={() => setPanel('app')}><span className="size-2 rounded-full bg-[#89d185]" />app running</button>}
         {!running && result && <span>{result.exit === 0 && !result.timedOut ? '✓' : '✗'} {result.step} {(result.ms / 1000).toFixed(1)} s</span>}
         {active && doc?.binary === undefined && <span className="ml-auto flex gap-3"><span>Ln {cursor.line}, Col {cursor.col}</span><span className="max-sm:hidden">Spaces: 4</span><span className="max-sm:hidden">UTF-8</span><span>{langLabel}</span></span>}
       </div>
@@ -389,10 +472,11 @@ function KeysBar({ view }: { view: React.RefObject<EditorView | null> }) {
 }
 
 function Output({ r, running, py }: { r: Result | null; running: string | null; py: boolean }) {
+  if (running === 'start') return <div className="flex-1 px-3 py-2 font-mono text-[13px] text-[#8b8b8b]">{py ? 'Checking and starting' : 'Building and starting'} the app: its output shows under App.</div>
   if (running) return <div className="flex-1 px-3 py-2 font-mono text-[13px] text-[#8b8b8b]">{running === 'run' ? (py ? 'Running' : 'Building and running') : running === 'build' ? (py ? 'Checking' : 'Building') : 'Testing'} on the phone: {py ? 'a second or two, longer after changing requirements.txt' : 'about 5–15 s, longer the first time or after adding a package'}…</div>
   if (!r) return <div className="flex-1 px-3 py-2 text-[13px] text-[#6e6e6e]">Build, Run or Test: the output shows here.</div>
   const ok = r.exit === 0 && !r.timedOut
-  const what = { restore: py ? 'Installing packages' : 'Restoring packages', build: py ? 'Syntax check' : 'Build', run: 'Run', test: 'Tests' }[r.step]
+  const what = { restore: py ? 'Installing packages' : 'Restoring packages', build: py ? 'Syntax check' : 'Build', run: 'Run', test: 'Tests', start: 'Start' }[r.step]
   const status = r.timedOut ? 'stopped after 5 minutes' : ok ? (r.step === 'run' ? 'finished' : 'succeeded') : `failed${r.exit > 0 ? ` (exit code ${r.exit})` : ''}`
   return (
     <div className="min-h-0 flex-1 overflow-auto px-3 py-2" aria-live="polite">
@@ -400,6 +484,41 @@ function Output({ r, running, py }: { r: Result | null; running: string | null; 
       <pre className="whitespace-pre-wrap break-words font-mono text-[13px] leading-relaxed text-[#cccccc]">
         {r.output.trim() || (ok ? '(no output)' : '')}{r.cut && '\n… cut here: more than 64 KB of output'}
       </pre>
+    </div>
+  )
+}
+
+function AppLog({ s }: { s: AppState | null }) {
+  const end = useRef<HTMLDivElement>(null)
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [s?.log])
+  if (s?.other) return <div className="flex-1 px-3 py-2 text-[13px] text-[#8b8b8b]">The app of {s.other} is running. Starting this one stops it.</div>
+  if (!s || (!s.running && !s.log)) return <div className="flex-1 px-3 py-2 text-[13px] text-[#6e6e6e]">Start (the server icon) builds the project and keeps it running, for web APIs: its output shows here, and the requests in its .http files reach it. It runs on the phone with only its own localhost, and stops after an hour.</div>
+  return (
+    <div className="min-h-0 flex-1 overflow-auto px-3 py-2" aria-live="polite">
+      <div className={cx('mb-1 text-[12px]', s.running ? 'text-[#89d185]' : 'text-[#f48771]')}>
+        {s.running ? `Running since ${s.since ? new Date(s.since).toLocaleTimeString() : ''}` : `Stopped${s.exit > 0 ? ` (exit code ${s.exit})` : ''}`}
+      </div>
+      <pre className="whitespace-pre-wrap break-words font-mono text-[13px] leading-relaxed text-[#cccccc]">{s.cut && '… earlier output dropped\n'}{s.log}</pre>
+      <div ref={end} />
+    </div>
+  )
+}
+
+function Response({ s, sending }: { s: Sent | null; sending: boolean }) {
+  if (sending) return <div className="flex-1 px-3 py-2 font-mono text-[13px] text-[#8b8b8b]">Sending…</div>
+  if (!s) return <div className="flex-1 px-3 py-2 text-[13px] text-[#6e6e6e]">Open a .http file and press one of its requests above the editor: the response shows here.</div>
+  let body = s.res?.body ?? ''
+  try { if (body) body = JSON.stringify(JSON.parse(body), null, 2) } catch { /* not JSON: as it came */ }
+  return (
+    <div className="min-h-0 flex-1 overflow-auto px-3 py-2" aria-live="polite">
+      <div className="mb-1 truncate font-mono text-[12px] text-[#8b8b8b]">{s.req}</div>
+      {s.err ? <div className="text-[13px] text-[#f48771]">{s.err}</div> : s.res && <>
+        <div className={cx('mb-1 text-[12px]', s.res.status < 400 ? 'text-[#89d185]' : 'text-[#f48771]')}>{s.res.status} {s.res.statusText} · {s.res.ms} ms</div>
+        <details className="mb-1 text-[12px] text-[#a9a9a9]"><summary className="cursor-pointer">Headers ({s.res.headers.length})</summary>
+          <pre className="whitespace-pre-wrap break-words font-mono">{s.res.headers.map(([k, v]) => `${k}: ${v}`).sort().join('\n')}</pre>
+        </details>
+        <pre className="whitespace-pre-wrap break-words font-mono text-[13px] leading-relaxed text-[#cccccc]">{body || '(no body)'}{s.res.cut && '\n… cut here: more than 1 MB'}</pre>
+      </>}
     </div>
   )
 }

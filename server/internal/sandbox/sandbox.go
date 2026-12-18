@@ -67,10 +67,7 @@ func Run(ctx context.Context, o Opts, name string, args ...string) (Result, erro
 	defer os.RemoveAll(home)
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = cmp.Or(o.Dir, home)
-	// Its own small environment: the server's holds keys the code must not see.
-	cmd.Env = append([]string{"HOME=" + home, "TMPDIR=" + home, "DOTNET_CLI_HOME=" + home, "PATH=/usr/local/bin:/usr/bin:/bin",
-		"DOTNET_CLI_TELEMETRY_OPTOUT=1", "DOTNET_NOLOGO=1", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1",
-		"DOTNET_SKIP_WORKLOAD_INTEGRITY_CHECK=1", "DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=1"}, o.Env...) // the SDK folder is root's: it can't write there
+	cmd.Env = env(home, o)
 	cmd.Stdin = strings.NewReader(o.Stdin)
 	out := &capped{n: OutputMax}
 	cmd.Stdout, cmd.Stderr = out, out
@@ -92,6 +89,13 @@ func Run(ctx context.Context, o Opts, name string, args ...string) (Result, erro
 		return r, nil
 	}
 	return r, err
+}
+
+// env is a run's own small environment: the server's holds keys the code must not see.
+func env(home string, o Opts) []string {
+	return append([]string{"HOME=" + home, "TMPDIR=" + home, "DOTNET_CLI_HOME=" + home, "PATH=/usr/local/bin:/usr/bin:/bin",
+		"DOTNET_CLI_TELEMETRY_OPTOUT=1", "DOTNET_NOLOGO=1", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1",
+		"DOTNET_SKIP_WORKLOAD_INTEGRITY_CHECK=1", "DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=1"}, o.Env...) // the SDK folder is root's: it can't write there
 }
 
 // capped keeps the first n bytes written to it.

@@ -19,7 +19,7 @@ import (
 // errors. Packages in requirements.txt go into .venv in the build folder, the only step with network, and only
 // when that file changed: like NuGet restore.
 
-var pyTemplate = map[string]string{
+var pyApp = map[string]string{
 	"main.py": `def greet(name: str) -> str:
     return f"Hello, {name}!"
 
@@ -45,6 +45,102 @@ if __name__ == "__main__":
     unittest.main()
 `,
 	"requirements.txt": "# Packages from PyPI, one per line (e.g. requests==2.32.3).\n# They are installed into .venv the next time you run, build or test after this file changes.\n",
+}
+
+// pyAPI is a small FastAPI web API: Start runs it, api.http tries it, the tests call it in-process.
+var pyAPI = map[string]string{
+	"main.py": `from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+import uvicorn
+
+app = FastAPI(title="Todo API")
+
+
+class TodoIn(BaseModel):
+    title: str
+    done: bool = False
+
+
+class Todo(TodoIn):
+    id: int
+
+
+todos: dict[int, Todo] = {}
+
+
+@app.get("/todos")
+def list_todos() -> list[Todo]:
+    return list(todos.values())
+
+
+@app.post("/todos", status_code=201)
+def add_todo(todo: TodoIn) -> Todo:
+    new = Todo(id=max(todos, default=0) + 1, **todo.model_dump())
+    todos[new.id] = new
+    return new
+
+
+@app.get("/todos/{todo_id}")
+def get_todo(todo_id: int) -> Todo:
+    if todo_id not in todos:
+        raise HTTPException(status_code=404, detail="no such todo")
+    return todos[todo_id]
+
+
+@app.delete("/todos/{todo_id}", status_code=204)
+def delete_todo(todo_id: int) -> None:
+    if todos.pop(todo_id, None) is None:
+        raise HTTPException(status_code=404, detail="no such todo")
+
+
+if __name__ == "__main__":
+    # Start runs this; api.http sends requests to it.
+    uvicorn.run(app, host="127.0.0.1", port=8000)
+`,
+	"test_main.py": `import unittest
+
+from fastapi.testclient import TestClient
+
+from main import app, todos
+
+
+class TodoApiTest(unittest.TestCase):
+    def setUp(self):
+        todos.clear()
+        self.client = TestClient(app)
+
+    def test_add_and_get(self):
+        r = self.client.post("/todos", json={"title": "write tests"})
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(self.client.get(f"/todos/{r.json()['id']}").json()["title"], "write tests")
+
+    def test_missing(self):
+        self.assertEqual(self.client.get("/todos/99").status_code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()
+`,
+	"api.http": `@host = http://localhost:8000
+
+GET {{host}}/todos
+
+###
+
+POST {{host}}/todos
+Content-Type: application/json
+
+{"title": "Try the API from the phone"}
+
+###
+
+GET {{host}}/todos/1
+
+###
+
+DELETE {{host}}/todos/1
+`,
+	"requirements.txt": "# Installed into .venv the first time you start, build or test after this file changes.\nfastapi\nuvicorn\nhttpx  # for fastapi.testclient in the tests\n",
 }
 
 // The checker compiles every file without running anything; messages look like the C# compiler's.
@@ -175,9 +271,13 @@ func (s *Service) runPython(ctx context.Context, name, src, action, project, inp
 	return Step{action, tidy(res, work)}, err
 }
 
-// createPython writes the Python template into a new project's source folder.
-func createPython(src string) error {
-	for f, text := range pyTemplate {
+// createPython writes a Python template (python or pyapi) into a new project's source folder.
+func createPython(src, template string) error {
+	files := pyApp
+	if template == "pyapi" {
+		files = pyAPI
+	}
+	for f, text := range files {
 		if err := os.MkdirAll(src, 0o755); err != nil {
 			return err
 		}

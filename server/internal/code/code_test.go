@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"m30cloud/internal/auth"
 	"m30cloud/internal/sandbox"
@@ -249,5 +251,131 @@ func TestPythonProject(t *testing.T) {
 	call("PUT", "/api/code/Py/file", map[string]string{"path": "main.py", "text": "1 / 0\n"})
 	if st := run("run", ""); st.Exit == 0 || !strings.Contains(st.Output, `File "main.py", line 1`) {
 		t.Errorf("traceback: %+v", st)
+	}
+}
+
+// Start keeps a web server running, /send reaches it (localhost only), /app shows its log, /stop ends it.
+func TestPythonApp(t *testing.T) {
+	if _, err := sandbox.Python(); err != nil {
+		t.Skip(err)
+	}
+	if err := sandbox.Own(t.TempDir()); err != nil {
+		t.Skip(err)
+	}
+	s := &Service{Dir: t.TempDir(), Work: t.TempDir()}
+	if d := os.Getenv("M30_TOOLS_DIR"); d != "" {
+		s.Work = filepath.Join(d, "test")
+		t.Cleanup(func() { os.RemoveAll(s.Work) })
+	}
+	t.Cleanup(func() { s.stopApp("") })
+	call := caller(s)
+	call("POST", "/api/code", map[string]string{"name": "Api", "template": "python"})
+	call("PUT", "/api/code/Api/file", map[string]string{"path": "main.py", "text": `import http.server, json
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        out = json.dumps({"path": self.path, "got": json.loads(body), "kind": self.headers["X-Kind"]}).encode()
+        self.send_response(201); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out)
+print("listening", flush=True)
+http.server.HTTPServer(("127.0.0.1", 8000), H).serve_forever()
+`})
+	if w := call("POST", "/api/code/Api/start", map[string]string{}); w.Code != 200 || !strings.Contains(w.Body.String(), `"step":"start"`) {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	req := map[string]any{"method": "POST", "url": "http://localhost:8000/todos", "body": `{"a": 1}`, "headers": [][2]string{{"X-Kind", "test"}, {"Content-Type", "application/json"}}}
+	var w *httptest.ResponseRecorder
+	for i := 0; i < 50; i++ {
+		if w = call("POST", "/api/code/Api/send", req); w.Code == 200 {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if b := w.Body.String(); w.Code != 200 || !strings.Contains(b, `"status":201`) || !strings.Contains(b, `\"got\": {\"a\": 1}`) || !strings.Contains(b, `\"kind\": \"test\"`) {
+		t.Errorf("send: %d %s", w.Code, b)
+	}
+	if w := call("POST", "/api/code/Api/send", map[string]any{"method": "GET", "url": "http://example.com/"}); w.Code != 400 {
+		t.Errorf("outside URL: %d %s", w.Code, w.Body)
+	}
+	if w := call("GET", "/api/code/Api/app", nil); !strings.Contains(w.Body.String(), `"running":true`) || !strings.Contains(w.Body.String(), "listening") {
+		t.Errorf("app: %s", w.Body)
+	}
+	call("POST", "/api/code/Api/stop", nil)
+	if w := call("GET", "/api/code/Api/app", nil); strings.Contains(w.Body.String(), `"running":true`) {
+		t.Errorf("after stop: %s", w.Body)
+	}
+}
+
+// The .NET Web API template, started, answers the request in its own .http file (where a .NET SDK is installed).
+func TestWebAPI(t *testing.T) {
+	if out, err := exec.Command("dotnet", "--list-sdks").Output(); err != nil || len(bytes.TrimSpace(out)) == 0 {
+		t.Skip("no .NET SDK here")
+	}
+	if err := sandbox.Own(t.TempDir()); err != nil {
+		t.Skip(err)
+	}
+	s := &Service{Dir: t.TempDir(), Work: t.TempDir()}
+	if d := os.Getenv("M30_TOOLS_DIR"); d != "" {
+		s.Work = filepath.Join(d, "test")
+		t.Cleanup(func() { os.RemoveAll(s.Work) })
+	}
+	t.Cleanup(func() { s.stopApp("") })
+	call := caller(s)
+	if w := call("POST", "/api/code", map[string]string{"name": "Shop", "template": "webapi"}); w.Code != 200 {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	httpFile, _ := os.ReadFile(filepath.Join(s.Dir, "Shop", "Shop.http"))
+	m := regexp.MustCompile(`@\w+\s*=\s*(http://\S+)`).FindSubmatch(httpFile)
+	if m == nil {
+		t.Fatalf("Shop.http: %s", httpFile)
+	}
+	if w := call("POST", "/api/code/Shop/start", map[string]string{}); w.Code != 200 || !strings.Contains(w.Body.String(), `"step":"start"`) {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	var w *httptest.ResponseRecorder
+	for i := 0; i < 120; i++ {
+		if w = call("POST", "/api/code/Shop/send", map[string]any{"method": "GET", "url": string(m[1]) + "/weatherforecast/"}); w.Code == 200 {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	if !strings.Contains(w.Body.String(), `"status":200`) || !strings.Contains(w.Body.String(), "temperatureC") {
+		log := call("GET", "/api/code/Shop/app", nil)
+		t.Errorf("send: %d %s\napp: %s", w.Code, w.Body, log.Body)
+	}
+}
+
+// The FastAPI template installs its packages, passes its tests and answers api.http once started. It downloads from
+// PyPI, so it runs only with M30_NET_TESTS=1.
+func TestPyAPI(t *testing.T) {
+	if os.Getenv("M30_NET_TESTS") == "" {
+		t.Skip("set M30_NET_TESTS=1: it installs packages from PyPI")
+	}
+	if err := sandbox.Own(t.TempDir()); err != nil {
+		t.Skip(err)
+	}
+	s := &Service{Dir: t.TempDir(), Work: t.TempDir()}
+	if d := os.Getenv("M30_TOOLS_DIR"); d != "" {
+		s.Work = filepath.Join(d, "test")
+		t.Cleanup(func() { os.RemoveAll(s.Work) })
+	}
+	t.Cleanup(func() { s.stopApp("") })
+	call := caller(s)
+	call("POST", "/api/code", map[string]string{"name": "Todo", "template": "pyapi"})
+	if st, err := s.Run(context.Background(), "Todo", filepath.Join(s.Dir, "Todo"), "test", "", ""); err != nil || st.Exit != 0 {
+		t.Fatalf("test: %+v %v", st, err)
+	}
+	if w := call("POST", "/api/code/Todo/start", map[string]string{}); !strings.Contains(w.Body.String(), `"step":"start"`) {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	add := map[string]any{"method": "POST", "url": "http://localhost:8000/todos", "body": `{"title": "x"}`, "headers": [][2]string{{"Content-Type", "application/json"}}}
+	var w *httptest.ResponseRecorder
+	for i := 0; i < 60; i++ {
+		if w = call("POST", "/api/code/Todo/send", add); w.Code == 200 {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if !strings.Contains(w.Body.String(), `"status":201`) {
+		t.Errorf("send: %d %s\napp: %s", w.Code, w.Body, call("GET", "/api/code/Todo/app", nil).Body)
 	}
 }
