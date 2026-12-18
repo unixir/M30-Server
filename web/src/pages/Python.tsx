@@ -67,12 +67,11 @@ function Sidebar({ data, id }: { data?: Overview; id: string }) {
           <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-400">
             <span>{tr.title}</span><span className="font-normal normal-case text-zinc-500">{tr.done}/{tr.topics.length}</span>
           </summary>
-          {tr.topics.length === 0 ? <div className="px-3 py-1 text-xs text-zinc-600">Coming soon</div>
-            : tr.topics.map((t) => (
-              <NavLink key={t.id} to={`/python/${t.id}`} className={({ isActive }) => cx(link, (isActive || id === t.id) && 'bg-violet-500/15 text-violet-200')}>
-                <Dot s={t.status} /><span className="min-w-0 flex-1 truncate">{t.title}</span>
-              </NavLink>
-            ))}
+          {tr.topics.map((t) => (
+            <NavLink key={t.id} to={`/python/${t.id}`} className={({ isActive }) => cx(link, (isActive || id === t.id) && 'bg-violet-500/15 text-violet-200')}>
+              <Dot s={t.status} /><span className="min-w-0 flex-1 truncate">{t.title}</span>
+            </NavLink>
+          ))}
         </details>
       ))}
     </nav>

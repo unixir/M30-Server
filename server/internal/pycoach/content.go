@@ -21,8 +21,8 @@ type Track struct {
 var Tracks = []Track{
 	{"core", "Python core", "The language, quickly, with the C# comparison where Python really differs."},
 	{"work", "Python for real work", "Environments, files, data formats, tests, databases, concurrency."},
-	{"services", "Services and data", "HTTP clients, FastAPI, pydantic, webhooks, SQL, pandas."},
-	{"llm", "LLM engineering", "Calling models, tool use, RAG, evals and guardrails."},
+	{"services", "Services and data", "HTTP clients, retries, pydantic, FastAPI, webhooks, auth, SQL, pandas, deployment."},
+	{"llm", "LLM engineering", "Calling models, prompts, structured output, tool use, streaming, RAG, evals and guardrails."},
 }
 
 // Area is one of the knowledge scores on the dashboard.
