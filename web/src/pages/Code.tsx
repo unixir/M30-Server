@@ -1,6 +1,6 @@
 import { redo, undo } from '@codemirror/commands'
 import type { EditorView } from '@codemirror/view'
-import { ChevronDown, ChevronRight, ChevronsDownUp, Code2, FilePlus2, FileText, Files, FlaskConical, Folder, FolderOpen, FolderPlus, Hammer, Pencil, Play, Plus, RefreshCw, Send, Server, Square, Trash2, X } from 'lucide-react'
+import { Bot, ChevronDown, ChevronRight, ChevronsDownUp, Code2, FilePlus2, FileText, Files, FlaskConical, Folder, FolderOpen, FolderPlus, Hammer, Pencil, Play, Plus, RefreshCw, Send, Server, Square, Trash2, Wrench, X } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
@@ -14,6 +14,9 @@ type Result = { step: 'restore' | 'build' | 'run' | 'test' | 'start'; output: st
 type Doc = { saved: string | null; draft: string; binary?: number } // saved null = loading
 type Node = { name: string; path: string; dir: boolean; kids: Node[] }
 type AppState = { running: boolean; exit: number; log: string; cut: boolean; since?: string; other?: string }
+type AgentModel = { id: string; label: string; available: boolean; note?: string }
+type AgentStep = { kind: 'you' | 'text' | 'tool' | 'error'; text?: string; tool?: string; output?: string; failed?: boolean }
+type AgentState = { model?: string; running?: boolean; steps: AgentStep[]; in?: number; out?: number }
 type HttpReq = { method: string; url: string; headers: [string, string][]; body: string }
 type Sent = { req: string; res?: { status: number; statusText: string; headers: [string, string][]; body: string; cut: boolean; ms: number }; err?: string }
 
@@ -153,6 +156,8 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
   const [appState, setAppState] = useState<AppState | null>(null)
   const [sent, setSent] = useState<Sent | null>(null)
   const [sending, setSending] = useState(false)
+  const [agentOpen, setAgentOpen] = useState(() => localStorage.getItem('code-agent-open') === '1')
+  const toggleAgent = () => setAgentOpen((o) => { localStorage.setItem('code-agent-open', o ? '0' : '1'); return !o })
   const [running, setRunning] = useState<string | null>(null)
   const [result, setResult] = useState<Result | null>(null)
   const [cursor, setCursor] = useState({ line: 1, col: 1 })
@@ -197,6 +202,18 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
     if (!d || d.saved === null || d.draft === d.saved) return true
     try { await api(`${base}/file`, { method: 'PUT', body: { path: p, text: d.draft } }); setDocs((x) => ({ ...x, [p]: { ...x[p], saved: d.draft } })); return true } catch (e) { toast((e as Error).message, 'err'); return false }
   }
+  // After the agent changed files: the explorer, and the open files that have no unsaved edits.
+  const refreshOpen = () => {
+    reload()
+    tabs.forEach((t) => {
+      if (dirty(t)) return
+      api<{ text?: string; binary?: boolean; size?: number }>(`${base}/file?path=${encodeURIComponent(t)}`)
+        .then((r) => setDocs((d) => ({ ...d, [t]: r.binary ? { saved: '', draft: '', binary: r.size ?? 0 } : { saved: r.text ?? '', draft: r.text ?? '' } })))
+        .catch(() => closeTab(t, true))
+    })
+  }
+  const refreshRef = useRef(refreshOpen)
+  useEffect(() => { refreshRef.current = refreshOpen })
   const saveAll = async () => { for (const p of tabs) if (!(await saveOne(p))) return false; return true }
 
   const run = async (action: 'build' | 'run' | 'test') => {
@@ -315,6 +332,7 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
           <button className="flex h-7 cursor-pointer items-center gap-1 rounded bg-[#0e639c] px-2.5 text-[13px] text-white hover:bg-[#1177bb] disabled:opacity-50" title="Run (Ctrl+Enter)" disabled={!!running} onClick={() => run('run')}>
             {running === 'run' ? <Spinner className="size-3.5" /> : <Play className="size-3.5 fill-current" />}Run
           </button>
+          <button className={cx(iconBtn, agentOpen && 'bg-white/10')} title="Agent: a model works on this project for you" aria-label="Agent" aria-pressed={agentOpen} onClick={toggleAgent}><Bot className="size-4" /></button>
           <button className={iconBtn} title="Delete project" aria-label="Delete project" onClick={removeProject}><Trash2 className="size-4" /></button>
         </div>
       </div>
@@ -404,6 +422,7 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
             {panel === 'input' && <textarea aria-label="Program input" placeholder={py ? 'What input() reads, one line per call' : 'What Console.ReadLine reads, one line per call'} value={input} onChange={(e) => setInput(e.target.value)} className="min-h-0 flex-1 resize-none bg-[#1e1e1e] px-3 py-2 font-mono text-[13px] text-[#cccccc] outline-none" />}
           </div>
         </main>
+        {agentOpen && <AgentPanel base={base} startup={startup} saveAll={saveAll} onChanged={() => refreshRef.current()} onClose={toggleAgent} />}
       </div>
 
       {/* Status bar */}
@@ -520,5 +539,85 @@ function Response({ s, sending }: { s: Sent | null; sending: boolean }) {
         <pre className="whitespace-pre-wrap break-words font-mono text-[13px] leading-relaxed text-[#cccccc]">{body || '(no body)'}{s.res.cut && '\n… cut here: more than 1 MB'}</pre>
       </>}
     </div>
+  )
+}
+
+// The agent: a model works on the project with the page's own tools (files, build, run, test, the app, requests).
+function AgentPanel({ base, startup, saveAll, onChanged, onClose }: { base: string; startup: string; saveAll: () => Promise<boolean>; onChanged: () => void; onClose: () => void }) {
+  const { data: models, reload: reloadModels } = useApi<AgentModel[]>('/api/code-agents')
+  const [model, setModel] = useState(() => localStorage.getItem('code-agent-model') ?? '')
+  const [st, setSt] = useState<AgentState>({ steps: [] })
+  const [prompt, setPrompt] = useState('')
+  const poll = useCallback(() => api<AgentState>(`${base}/agent`).then(setSt).catch(() => {}), [base])
+  useEffect(() => { poll() }, [poll])
+  useEffect(() => {
+    if (!st.running) return
+    const t = setInterval(poll, 1500)
+    return () => clearInterval(t)
+  }, [st.running, poll])
+  const edits = st.steps.filter((x) => x.kind === 'tool' && /^(write|edit|delete|move)_file/.test(x.tool ?? '')).length
+  const changed = useRef(onChanged)
+  useEffect(() => { changed.current = onChanged })
+  useEffect(() => { if (edits) changed.current() }, [edits])
+  const end = useRef<HTMLDivElement>(null)
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [st.steps.length, st.running])
+
+  const chosen = models?.some((m) => m.id === model) ? model : (models?.find((m) => m.available)?.id ?? '')
+  const pick = (id: string) => { setModel(id); localStorage.setItem('code-agent-model', id) }
+  const label = (id?: string) => models?.find((m) => m.id === id)?.label ?? id
+  const send = async () => {
+    if (!prompt.trim() || !chosen || st.running || !(await saveAll())) return
+    try {
+      await api(`${base}/agent`, { body: { model: chosen, prompt, project: startup } })
+      setPrompt('')
+      await poll()
+    } catch (e) { toast((e as Error).message, 'err') }
+  }
+  const stop = () => api(`${base}/agent/stop`, { method: 'POST' }).then(poll).catch((e) => toast((e as Error).message, 'err'))
+  const clear = () => api(`${base}/agent`, { method: 'DELETE' }).then(poll).catch((e) => toast((e as Error).message, 'err'))
+  const iconBtn = 'grid size-7 shrink-0 cursor-pointer place-items-center rounded text-[#c5c5c5] hover:bg-white/10 disabled:opacity-40 disabled:pointer-events-none'
+
+  return (
+    <aside aria-label="Agent" className="absolute inset-0 z-30 flex flex-col border-l border-[#2b2b2b] bg-[#181818] md:static md:w-96 md:shrink-0">
+      <div className="flex h-9 shrink-0 items-center gap-1 px-2 text-[11px] font-semibold tracking-wide text-[#bbbbbb]">
+        <Bot className="size-4" /><span className="mr-auto">AGENT</span>
+        <button className={iconBtn} title="New conversation" aria-label="New conversation" disabled={st.running || !st.steps.length} onClick={clear}><Plus className="size-4" /></button>
+        <button className={iconBtn} title="Close" aria-label="Close agent" onClick={onClose}><X className="size-4" /></button>
+      </div>
+      <div className="flex shrink-0 items-center gap-1 px-2 pb-2">
+        <select aria-label="Model" value={chosen} onChange={(e) => pick(e.target.value)} disabled={st.running} className="h-7 min-w-0 flex-1 rounded border border-[#3c3c3c] bg-[#3c3c3c] px-1.5 text-[13px] text-[#cccccc]">
+          {!models && <option>Loading models…</option>}
+          {models?.map((m) => <option key={m.id} value={m.id} disabled={!m.available}>{m.label}{m.available ? '' : ` (${m.note ?? 'not available'})`}</option>)}
+        </select>
+        <button className={iconBtn} title="Check which models are available" aria-label="Refresh models" onClick={reloadModels}><RefreshCw className="size-3.5" /></button>
+      </div>
+
+      <div className="min-h-0 flex-1 space-y-2 overflow-auto px-2 pb-2 text-[13px]" aria-live="polite">
+        {!st.steps.length && <div className="px-1 text-[#8b8b8b]">Tell the agent what to do, as you would in VS Code: "add a GET /todos/{'{'}id{'}'} endpoint and test it". It reads and edits the files, builds, runs and tests, and can start the app and send it requests, on its own, in the same sandbox as this page. Open files you haven't changed update as it works.</div>}
+        {st.steps.map((x, i) => x.kind === 'you'
+          ? <div key={i} className="ml-6 whitespace-pre-wrap break-words rounded-lg bg-[#264f78] px-2.5 py-1.5 text-[#e7e7e7]">{x.text}</div>
+          : x.kind === 'text' ? <div key={i} className="whitespace-pre-wrap break-words px-1 leading-relaxed text-[#cccccc]">{x.text}</div>
+          : x.kind === 'error' ? <div key={i} className="px-1 text-[#f48771]">{x.text}</div>
+          : <details key={i} className="rounded bg-[#1f1f1f] px-2 py-1">
+              <summary className={cx('flex cursor-pointer items-center gap-1.5 font-mono text-[12px]', x.failed ? 'text-[#f48771]' : 'text-[#9cdcfe]')}><Wrench className="size-3 shrink-0" /><span className="truncate">{x.tool}</span></summary>
+              <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] text-[#a9a9a9]">{x.output || '(nothing)'}</pre>
+            </details>)}
+        {st.running && <div className="flex items-center gap-2 px-1 text-[#8b8b8b]"><Spinner className="size-3.5" />{label(st.model)} is working…</div>}
+        <div ref={end} />
+      </div>
+
+      <div className="shrink-0 border-t border-[#2b2b2b] p-2">
+        {st.model && chosen && st.model !== chosen && st.steps.length > 0 && <div className="mb-1 text-[12px] text-[#8b8b8b]">Sending starts a new conversation with {label(chosen)}.</div>}
+        <textarea aria-label="Task for the agent" rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={st.steps.length ? 'Follow up…' : 'What should it do?'}
+          onKeyDown={(e) => { e.stopPropagation(); if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); send() } }}
+          className="w-full resize-none rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 text-[13px] text-[#cccccc] outline-none focus:border-[#0078d4]" />
+        <div className="mt-1 flex items-center gap-2 text-[11px] text-[#6e6e6e]">
+          <span className="mr-auto">{st.in || st.out ? `${st.in} tokens read · ${st.out} written` : 'Ctrl+Enter sends'}</span>
+          {st.running
+            ? <button onClick={stop} className="flex h-7 cursor-pointer items-center gap-1 rounded bg-[#5a1d1d] px-2.5 text-[13px] text-white hover:bg-[#7a2525]"><Square className="size-3 fill-current" />Stop</button>
+            : <button onClick={send} disabled={!prompt.trim() || !chosen} className="flex h-7 cursor-pointer items-center gap-1 rounded bg-[#0e639c] px-2.5 text-[13px] text-white hover:bg-[#1177bb] disabled:opacity-50"><Send className="size-3" />Send</button>}
+        </div>
+      </div>
+    </aside>
   )
 }

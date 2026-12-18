@@ -379,3 +379,158 @@ func TestPyAPI(t *testing.T) {
 		t.Errorf("send: %d %s\napp: %s", w.Code, w.Body, call("GET", "/api/code/Todo/app", nil).Body)
 	}
 }
+
+// A local model's tool calls reach the project: a fake llama-server asks for write_file, then list_files, then
+// answers in text, which ends the turn.
+func TestAgentLoop(t *testing.T) {
+	round := 0
+	var sawTool bool
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []map[string]any
+			Tools    []any
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		if len(req.Tools) != len(tools) || r.Header.Get("Authorization") != "Bearer k" {
+			t.Errorf("tools %d, auth %q", len(req.Tools), r.Header.Get("Authorization"))
+		}
+		last := req.Messages[len(req.Messages)-1]
+		sawTool = sawTool || (last["role"] == "tool" && last["content"] == "written")
+		round++
+		msg := map[string]any{"role": "assistant", "content": "Done: added notes.txt."}
+		switch round {
+		case 1:
+			msg = map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{"id": "1", "type": "function",
+				"function": map[string]any{"name": "write_file", "arguments": `{"path": "notes.txt", "content": "hi"}`}}}}
+		case 2:
+			msg = map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "2", "type": "function",
+				"function": map[string]any{"name": "list_files", "arguments": "{}"}}}}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": msg}}, "usage": map[string]int{"prompt_tokens": 10, "completion_tokens": 2}})
+	}))
+	defer llm.Close()
+	s := &Service{Dir: t.TempDir(), Work: t.TempDir(), Models: []Model{{ID: "fake", Label: "Fake", URL: llm.URL, Key: "k", Context: 8192}}}
+	os.MkdirAll(filepath.Join(s.Dir, "P"), 0o755)
+	call := caller(s)
+	if w := call("POST", "/api/code/P/agent", map[string]string{"model": "fake", "prompt": "add notes"}); w.Code != http.StatusAccepted {
+		t.Fatalf("ask: %d %s", w.Code, w.Body)
+	}
+	var st struct {
+		Running bool
+		Steps   []agentStep
+	}
+	for i := 0; i < 100; i++ {
+		json.Unmarshal(call("GET", "/api/code/P/agent", nil).Body.Bytes(), &st)
+		if !st.Running {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if b, _ := os.ReadFile(filepath.Join(s.Dir, "P", "notes.txt")); string(b) != "hi" || !sawTool || round != 3 {
+		t.Errorf("file %q, saw tool result %v, rounds %d", b, sawTool, round)
+	}
+	kinds := []string{}
+	for _, s := range st.Steps {
+		kinds = append(kinds, s.Kind+":"+s.Tool+s.Text)
+	}
+	if got := strings.Join(kinds, " | "); got != "you:add notes | tool:write_file notes.txt | tool:list_files | text:Done: added notes.txt." {
+		t.Errorf("steps: %s", got)
+	}
+}
+
+// Claude Code reaches the tools over MCP with the run's token, and only with it.
+func TestMCP(t *testing.T) {
+	s := &Service{Dir: t.TempDir(), Work: t.TempDir()}
+	os.MkdirAll(filepath.Join(s.Dir, "P"), 0o755)
+	mux := http.NewServeMux()
+	s.Routes(mux, func(h http.Handler) http.Handler { return h })
+	s.agents = map[string]*agentRun{"P": {name: "P", token: "abc", running: true}}
+	rpc := func(token, body string) (int, string) {
+		r := httptest.NewRequest("POST", "/api/code-mcp/"+token, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:5555"
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	if c, b := rpc("abc", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`); c != 200 || !strings.Contains(b, `"protocolVersion":"2025-06-18"`) {
+		t.Errorf("initialize: %d %s", c, b)
+	}
+	if c, _ := rpc("abc", `{"jsonrpc":"2.0","method":"notifications/initialized"}`); c != 202 {
+		t.Errorf("notification: %d", c)
+	}
+	if _, b := rpc("abc", `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`); !strings.Contains(b, `"name":"edit_file"`) || !strings.Contains(b, `"inputSchema"`) {
+		t.Errorf("tools/list: %s", b)
+	}
+	if _, b := rpc("abc", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"write_file","arguments":{"path":"a.py","content":"print(1)"}}}`); !strings.Contains(b, `"isError":false`) {
+		t.Errorf("tools/call: %s", b)
+	}
+	if _, b := rpc("abc", `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"edit_file","arguments":{"path":"a.py","old_text":"nope","new_text":"x"}}}`); !strings.Contains(b, `"isError":true`) {
+		t.Errorf("failed edit: %s", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(s.Dir, "P", "a.py")); string(b) != "print(1)" {
+		t.Errorf("a.py = %q", b)
+	}
+	if c, _ := rpc("wrong", `{"jsonrpc":"2.0","id":5,"method":"tools/list"}`); c != 404 {
+		t.Errorf("wrong token: %d", c)
+	}
+}
+
+// A real agent on a small Python task, on the phone: M30_AGENT=claude:haiku uses the Claude Code CLI with its token
+// in CLAUDE_CODE_OAUTH_TOKEN; M30_AGENT=<llama-server URL> (key in M30_AGENT_KEY) a local model.
+func TestRealAgent(t *testing.T) {
+	which := os.Getenv("M30_AGENT")
+	if which == "" {
+		t.Skip("set M30_AGENT: it uses a real model")
+	}
+	if err := sandbox.Own(t.TempDir()); err != nil {
+		t.Skip(err)
+	}
+	s := &Service{Dir: t.TempDir(), Work: t.TempDir()}
+	if d := os.Getenv("M30_TOOLS_DIR"); d != "" {
+		s.Work = filepath.Join(d, "test")
+		t.Cleanup(func() { os.RemoveAll(s.Work) })
+	}
+	model := "local"
+	if m, ok := strings.CutPrefix(which, "claude:"); ok {
+		model = m
+		s.Claude = func() (string, string, error) { return "claude", os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"), nil }
+	} else {
+		s.Models = []Model{{ID: "local", Label: "Local", URL: which, Key: os.Getenv("M30_AGENT_KEY"), NoThink: true, Context: 8192}}
+	}
+	mux := http.NewServeMux()
+	s.Routes(mux, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), &auth.User{Name: "t", Admin: true})))
+		})
+	})
+	srv := httptest.NewServer(mux) // the CLI reaches the MCP route here
+	defer srv.Close()
+	s.Self = srv.URL
+	call := caller(s)
+	call("POST", "/api/code", map[string]string{"name": "Calc", "template": "python"})
+	task := "Add a function add(a, b) to main.py that returns a + b, add a unittest test for it to test_main.py, and run the tests."
+	if w := call("POST", "/api/code/Calc/agent", map[string]string{"model": model, "prompt": task}); w.Code != http.StatusAccepted {
+		t.Fatalf("ask: %d %s", w.Code, w.Body)
+	}
+	var st agentStateForTest
+	for start := time.Now(); time.Since(start) < 40*time.Minute; time.Sleep(2 * time.Second) {
+		json.Unmarshal(call("GET", "/api/code/Calc/agent", nil).Body.Bytes(), &st)
+		if !st.Running {
+			break
+		}
+	}
+	for _, x := range st.Steps {
+		t.Logf("%s %s%s %s", x.Kind, x.Tool, clip(x.Text, 300), clip(strings.ReplaceAll(x.Output, "\n", " / "), 200))
+	}
+	t.Logf("tokens: %d read, %d written", st.In, st.Out)
+	main, _ := os.ReadFile(filepath.Join(s.Dir, "Calc", "main.py"))
+	if res, _ := s.Run(context.Background(), "Calc", filepath.Join(s.Dir, "Calc"), "test", "", ""); !strings.Contains(string(main), "def add") || res.Exit != 0 || strings.Count(res.Output, "... ok") < 2 {
+		t.Errorf("main.py:\n%s\ntests: %+v", main, res)
+	}
+}
+
+type agentStateForTest struct {
+	Running bool
+	Steps   []agentStep
+	In, Out int
+}

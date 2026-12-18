@@ -31,12 +31,17 @@ import (
 )
 
 type Service struct {
-	Dir  string // sources: Dir/<project>/<files>
-	Work string // build folders and the NuGet cache: readable and writable by the sandbox user, outside /srv
+	Dir    string                                // sources: Dir/<project>/<files>
+	Work   string                                // build folders and the NuGet cache: readable and writable by the sandbox user, outside /srv
+	Models []Model                               // the local models agents can use
+	Claude func() (bin, token string, err error) // the claude command and its token; nil = no Claude agents
+	Self   string                                // where the claude command reaches this server, e.g. http://127.0.0.1:8080
 
 	mu       sync.Mutex
-	restored map[string]string // project -> hash of its project files at the last good restore
-	app      *app              // the web API started with Start, if any
+	restored map[string]string    // project -> hash of its project files at the last good restore
+	app      *app                 // the web API started with Start, if any
+	agents   map[string]*agentRun // project -> its agent conversation
+	self     *http.ServeMux       // the routes, for the agents' tools
 }
 
 var (
@@ -61,6 +66,20 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 			h(w, r)
 		}))
 	}
+	s.routes(mux, admin)
+	// The agents' tools call the same routes, as the admin who started them: the same checks as the page.
+	s.self = http.NewServeMux()
+	s.routes(s.self, func(h http.HandlerFunc) http.Handler { return h })
+	mux.Handle("GET /api/code-agents", admin(s.agentModels))
+	mux.Handle("GET /api/code/{name}/agent", admin(s.project(s.agentState)))
+	mux.Handle("POST /api/code/{name}/agent", admin(s.project(s.agentAsk)))
+	mux.Handle("POST /api/code/{name}/agent/stop", admin(s.project(s.agentStop)))
+	mux.Handle("DELETE /api/code/{name}/agent", admin(s.project(s.agentClear)))
+	mux.Handle("POST /api/code-mcp/{token}", http.HandlerFunc(s.mcp)) // Claude's tools; the token is the access
+	sandbox.KillAll()                                                 // apps the last server started outlive it in their own networks
+}
+
+func (s *Service) routes(mux *http.ServeMux, admin func(h http.HandlerFunc) http.Handler) {
 	mux.Handle("GET /api/code", admin(s.list))
 	mux.Handle("POST /api/code", admin(s.create))
 	mux.Handle("DELETE /api/code/{name}", admin(s.project(s.remove)))
@@ -76,7 +95,6 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("POST /api/code/{name}/stop", admin(s.project(s.stop)))
 	mux.Handle("GET /api/code/{name}/app", admin(s.project(s.appState)))
 	mux.Handle("POST /api/code/{name}/send", admin(s.project(s.send)))
-	sandbox.KillAll() // apps the last server started outlive it in their own networks
 }
 
 // project checks the {name} in the URL names an existing project and passes its source folder on.

@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -120,8 +121,6 @@ func main() {
 		ToolDir: env("M30_TOOLS_DIR", filepath.Join(data, "tools"))} // the phone: /var/lib/m30cloud (m30-start)
 	cr.Routes(mux, au.Require)
 	(&pycoach.Service{Dir: filepath.Join(data, "pycoach")}).Routes(mux, au.Require) // the Python course (admin-only)
-	// Code: .NET projects written in the app, built and run in the sandbox (admin-only).
-	(&code.Service{Dir: filepath.Join(data, "code"), Work: env("M30_TOOLS_DIR", filepath.Join(data, "tools"))}).Routes(mux, au.Require)
 	imp := &localai.Improver{Dir: us1Dir, Samples: map[string]string{"stocks": filepath.Join(us1Dir, "samples-stocks.json")}, Claude: st.AskClaude,
 		Work: map[string]string{"stocks": filepath.Join(us1Dir, "work-stocks.json"), "career": filepath.Join(us1Dir, "work-career.json"), "chat": filepath.Join(us1Dir, "work-chat.json")}}
 	if jhDir != "" { // the job hunter daemon keeps its examples and reads its instructions in its own folder
@@ -133,6 +132,12 @@ func main() {
 	if os.Getenv("M30_LOCALAI_MINI_URL") != "" {
 		miniPower = &localai.MiniPower{Dir: env("M30_LOCALAI_MINI_DIR", "/srv/models")}
 	}
+	// Code: .NET and Python projects written in the app, built and run in the sandbox, with Claude agents (admin-only).
+	_, port, _ := net.SplitHostPort(env("M30_ADDR", ":8080"))
+	cs := &code.Service{Dir: filepath.Join(data, "code"), Work: env("M30_TOOLS_DIR", filepath.Join(data, "tools")), Self: "http://127.0.0.1:" + port,
+		Claude: func() (string, string, error) { return stocks.ClaudeCLI(jhDir) }}
+	// shortcut: Claude only for now (the owner's choice); code.Model takes the local models (US-1, US-1 Code, Mini) when wanted.
+	cs.Routes(mux, au.Require)
 	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Power: miniPower, Improve: imp, Chats: &localai.Chats{Dir: filepath.Join(us1Dir, "chats"), Work: imp.Work["chat"]}}).Routes(mux, au.Require)
 	si.Routes(mux, noGuest)
 	usage.Open(filepath.Join(data, "usage.json")) // AI tokens per day and model, shown in Settings

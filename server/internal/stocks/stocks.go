@@ -846,9 +846,10 @@ func (s *Service) AskClaude(ctx context.Context, system, prompt string) (string,
 	return s.claudeCLI(ctx, "sonnet", "off", system, prompt, "", 15*time.Minute, nil)
 }
 
-func (s *Service) claudeCLI(ctx context.Context, model, effort, system, prompt, tools string, timeout time.Duration, imgs []Image) (string, int, int, error) {
-	token := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")
-	if b, err := os.ReadFile(filepath.Join(s.JobHunterDir, ".env")); err == nil && s.JobHunterDir != "" {
+// ClaudeCLI finds the claude command and its token: CLAUDE_CODE_OAUTH_TOKEN, from the job hunter's .env when set there.
+func ClaudeCLI(jobHunterDir string) (bin, token string, err error) {
+	token = os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")
+	if b, err := os.ReadFile(filepath.Join(jobHunterDir, ".env")); err == nil && jobHunterDir != "" {
 		for _, l := range strings.Split(string(b), "\n") {
 			if v, ok := strings.CutPrefix(strings.TrimSpace(l), "CLAUDE_CODE_OAUTH_TOKEN="); ok && v != "" {
 				token = v
@@ -856,14 +857,22 @@ func (s *Service) claudeCLI(ctx context.Context, model, effort, system, prompt, 
 		}
 	}
 	if token == "" {
-		return "", 0, 0, errors.New("no Claude token: put CLAUDE_CODE_OAUTH_TOKEN=... in the job hunter's .env")
+		return "", "", errors.New("no Claude token: put CLAUDE_CODE_OAUTH_TOKEN=... in the job hunter's .env")
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	bin := os.Getenv("CLAUDE_BIN")
+	bin = os.Getenv("CLAUDE_BIN")
 	if bin == "" {
 		bin = "claude"
 	}
+	return bin, token, nil
+}
+
+func (s *Service) claudeCLI(ctx context.Context, model, effort, system, prompt, tools string, timeout time.Duration, imgs []Image) (string, int, int, error) {
+	bin, token, err := ClaudeCLI(s.JobHunterDir)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	if err := os.MkdirAll(s.Work, 0o755); err != nil {
 		return "", 0, 0, err
 	}
