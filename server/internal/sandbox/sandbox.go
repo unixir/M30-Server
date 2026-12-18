@@ -44,6 +44,15 @@ func Dotnet() (string, error) {
 	return p, nil
 }
 
+// Python is the Python interpreter: $M30_PYTHON or python3 on PATH.
+func Python() (string, error) {
+	p, err := exec.LookPath(cmp.Or(os.Getenv("M30_PYTHON"), "python3"))
+	if err != nil {
+		return "", errors.New("Python isn't installed on the server")
+	}
+	return p, nil
+}
+
 // Run runs name with args in the sandbox and returns what it printed. A non-zero exit or a timeout is a Result,
 // not an error; errors mean it couldn't be run.
 func Run(ctx context.Context, o Opts, name string, args ...string) (Result, error) {

@@ -26,6 +26,7 @@ import (
 	"m30cloud/internal/localai"
 	"m30cloud/internal/media"
 	"m30cloud/internal/photos"
+	"m30cloud/internal/pycoach"
 	"m30cloud/internal/stocks"
 	"m30cloud/internal/store"
 	"m30cloud/internal/sysinfo"
@@ -118,6 +119,7 @@ func main() {
 	cr := &career.Service{Dir: filepath.Join(data, "career"), US1: os.Getenv("M30_LOCALAI_URL"), US1Dir: us1Dir, Claude: st.AskClaude,
 		ToolDir: env("M30_TOOLS_DIR", filepath.Join(data, "tools"))} // the phone: /var/lib/m30cloud (m30-start)
 	cr.Routes(mux, au.Require)
+	(&pycoach.Service{Dir: filepath.Join(data, "pycoach")}).Routes(mux, au.Require) // the Python course (admin-only)
 	// Code: .NET projects written in the app, built and run in the sandbox (admin-only).
 	(&code.Service{Dir: filepath.Join(data, "code"), Work: env("M30_TOOLS_DIR", filepath.Join(data, "tools"))}).Routes(mux, au.Require)
 	imp := &localai.Improver{Dir: us1Dir, Samples: map[string]string{"stocks": filepath.Join(us1Dir, "samples-stocks.json")}, Claude: st.AskClaude,

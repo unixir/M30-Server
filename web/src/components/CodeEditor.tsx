@@ -4,6 +4,7 @@ import { javascript, javascriptLanguage, scopeCompletionSource, typescriptLangua
 import { MSSQL, sql } from '@codemirror/lang-sql'
 import { indentUnit, LanguageSupport, StreamLanguage } from '@codemirror/language'
 import { csharp } from '@codemirror/legacy-modes/mode/clike'
+import { python } from '@codemirror/legacy-modes/mode/python'
 import { EditorState, type Extension, Text } from '@codemirror/state'
 import { oneDark } from '@codemirror/theme-one-dark'
 import { EditorView, keymap } from '@codemirror/view'
@@ -17,9 +18,16 @@ const CS_WORDS = ('abstract as async await base bool break byte case catch char 
   'Select Where OrderBy OrderByDescending ThenBy GroupBy Any All First FirstOrDefault Single SingleOrDefault Sum Average Aggregate Distinct Skip Take Join Include ThenInclude AsNoTracking SaveChangesAsync ToListAsync FirstOrDefaultAsync ' +
   'DbContext DbSet ILogger IServiceCollection AddScoped AddSingleton AddTransient ControllerBase ApiController HttpGet HttpPost IActionResult ActionResult Ok NotFound BadRequest Results').split(' ')
 
+// Python: colours plus completions for the keywords and builtins a lesson uses.
+const PY_WORDS = ('False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda match case nonlocal not or pass raise return try while with yield self ' +
+  'print len range enumerate zip map filter sorted reversed sum min max abs round any all isinstance issubclass type str int float bool list dict set tuple frozenset bytes open input iter next super property staticmethod classmethod ' +
+  'append extend insert pop remove index count sort keys values items get update setdefault add discard join split strip lower upper replace startswith endswith format ' +
+  '__init__ __name__ __main__ __repr__ __str__ __eq__ __len__ __iter__ __enter__ __exit__ ValueError TypeError KeyError IndexError Exception RuntimeError').split(' ')
+const pyLang = StreamLanguage.define(python)
 const csLang = StreamLanguage.define(csharp)
 const LANGS: Record<string, () => Extension> = {
   csharp: () => new LanguageSupport(csLang, [csLang.data.of({ autocomplete: completeFromList(CS_WORDS) })]),
+  python: () => new LanguageSupport(pyLang, [pyLang.data.of({ autocomplete: completeFromList(PY_WORDS) })]),
   sql: () => sql({ dialect: MSSQL }),
   typescript: () => javascript({ typescript: true }),
   javascript: () => javascript(),
