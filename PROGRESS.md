@@ -159,6 +159,7 @@ All three scripts live in `deploy/phone/`. Ports: web + WebDAV `8080`, FTP `2121
 - **Watchdog in `m30-start`:** `/healthz` now runs a DB query; after 3 failures in a row (~90 s) the app gets SIGQUIT (every goroutine's stack goes to `m30cloud.log`) and is restarted. tailscaled is restarted after 2 min of `tailscale status` failing. No daily phone reboot: a reboot is the riskiest thing this phone does, and the watchdog covers the failure that happened.
 
 **Phone and Android**
+- **Wi-Fi guard in `m30-boot.sh`:** on 2026-12-18 at 12:49 the quick-settings Wi-Fi tile switched Wi-Fi off (`setWifiEnabled(false) : com.android.systemui`) and the phone was offline for 2 h; the app itself was fine. The boot script now checks every minute and turns Wi-Fi back on (and airplane mode off), logging to `boot.log`. Tested: Wi-Fi off, back on within a minute.
 - **Magisk v26+ (31.1 tested) hangs this phone at the Samsung logo** after its "additional setup" reboot. **Magisk v25.2 works. Never update Magisk**, don't install Magisk modules.
 - The Magisk app can't patch a hand-made AP tar; give it a plain `boot.img`.
 - **Samsung KG/VaultKeeper lock** can block Odin flashes ("Only official released binaries..."). It cleared after Wi-Fi + automatic date/time. **Avoid factory resets.** Root exists now, so write images with `dd`, not Odin.
