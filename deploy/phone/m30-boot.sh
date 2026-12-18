@@ -32,3 +32,13 @@ printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > $D/etc/resolv.conf
 
 [ -f /data/adb/m30-mini.sh ] && sh /data/adb/m30-mini.sh >/dev/null 2>&1 &  # US-1 Mini; first, as m30cloud needs its key
 chroot $D /bin/bash -c '/usr/local/bin/m30-start' >> /data/srv/boot.log 2>&1 &
+
+# A tap on the quick-settings tile turned Wi-Fi off once (2026-12-18) and took the phone offline for 2 h.
+while sleep 60; do
+  if [ "$(settings get global airplane_mode_on)" = 1 ]; then
+    cmd connectivity airplane-mode disable; echo "$(date '+%F %T') m30-boot: airplane mode was on, turned it off" >> /data/srv/boot.log
+  fi
+  if [ "$(settings get global wifi_on)" = 0 ]; then
+    svc wifi enable; echo "$(date '+%F %T') m30-boot: Wi-Fi was off, turned it on" >> /data/srv/boot.log
+  fi
+done &

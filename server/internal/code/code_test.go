@@ -78,18 +78,7 @@ func TestProject(t *testing.T) {
 		s.Work = filepath.Join(d, "test")
 		t.Cleanup(func() { os.RemoveAll(s.Work) })
 	}
-	mux := http.NewServeMux()
-	s.Routes(mux, func(h http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), &auth.User{Name: "t", Admin: true})))
-		})
-	})
-	call := func(method, url string, body any) *httptest.ResponseRecorder {
-		b, _ := json.Marshal(body)
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequest(method, url, bytes.NewReader(b)))
-		return w
-	}
+	call := caller(s)
 	if w := call("POST", "/api/code", map[string]string{"name": "Hello", "template": "console"}); w.Code != 200 {
 		t.Fatalf("create: %d %s", w.Code, w.Body)
 	}
@@ -99,12 +88,12 @@ func TestProject(t *testing.T) {
 	if w := call("PUT", "/api/code/Hello/file", map[string]string{"path": "Program.cs", "text": "var name = Console.ReadLine();\nConsole.WriteLine($\"hi {name}\");"}); w.Code != 204 {
 		t.Fatalf("save: %d %s", w.Code, w.Body)
 	}
-	st, err := s.Run(context.Background(), "Hello", filepath.Join(s.Dir, "Hello"), "run", "Ann\n")
+	st, err := s.Run(context.Background(), "Hello", filepath.Join(s.Dir, "Hello"), "run", "", "Ann\n")
 	if err != nil || st.Exit != 0 || strings.TrimSpace(st.Output) != "hi Ann" {
 		t.Errorf("run: %+v, %v", st, err)
 	}
 	call("PUT", "/api/code/Hello/file", map[string]string{"path": "Program.cs", "text": "int x = \"no\";"})
-	if st, _ = s.Run(context.Background(), "Hello", filepath.Join(s.Dir, "Hello"), "build", ""); st.Exit == 0 || !strings.Contains(st.Output, "Program.cs(1,9): error CS0029") || strings.Contains(st.Output, "proj]") {
+	if st, _ = s.Run(context.Background(), "Hello", filepath.Join(s.Dir, "Hello"), "build", "", ""); st.Exit == 0 || !strings.Contains(st.Output, "Program.cs(1,9): error CS0029") || strings.Contains(st.Output, "proj]") {
 		t.Errorf("broken build: %+v", st)
 	}
 	if w := call("GET", "/api/code/Hello/files", nil); !strings.Contains(w.Body.String(), "Hello.csproj") {
@@ -112,5 +101,81 @@ func TestProject(t *testing.T) {
 	}
 	if w := call("GET", "/api/code/Nope/files", nil); w.Code != 404 {
 		t.Errorf("missing project: %d", w.Code)
+	}
+}
+
+// caller serves s's routes to an admin.
+func caller(s *Service) func(method, url string, body any) *httptest.ResponseRecorder {
+	mux := http.NewServeMux()
+	s.Routes(mux, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), &auth.User{Name: "t", Admin: true})))
+		})
+	})
+	return func(method, url string, body any) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(body)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(method, url, bytes.NewReader(b)))
+		return w
+	}
+}
+
+func TestFolders(t *testing.T) {
+	s := &Service{Dir: t.TempDir(), Work: t.TempDir()}
+	os.MkdirAll(filepath.Join(s.Dir, "Shop.API"), 0o755) // dots and dashes are fine in a name
+	call := caller(s)
+	ok := func(w *httptest.ResponseRecorder, what string) {
+		t.Helper()
+		if w.Code >= 300 {
+			t.Fatalf("%s: %d %s", what, w.Code, w.Body)
+		}
+	}
+	ok(call("PUT", "/api/code/Shop.API/folder", map[string]string{"path": "Models/Dto"}), "mkdir")
+	ok(call("PUT", "/api/code/Shop.API/file", map[string]string{"path": "Models/Order.cs", "text": "class Order {}"}), "put")
+	ok(call("POST", "/api/code/Shop.API/move", map[string]string{"from": "Models", "to": "Domain"}), "move folder")
+	if w := call("POST", "/api/code/Shop.API/move", map[string]string{"from": "Domain", "to": "Domain/Inner"}); w.Code != http.StatusConflict {
+		t.Errorf("move into itself: %d", w.Code)
+	}
+	if w := call("PUT", "/api/code/Shop.API/folder", map[string]string{"path": "Domain/obj"}); w.Code != 400 {
+		t.Errorf("obj folder: %d", w.Code)
+	}
+	w := call("GET", "/api/code/Shop.API/files", nil)
+	if b := w.Body.String(); !strings.Contains(b, `"files":["Domain/Order.cs"]`) || !strings.Contains(b, `"dirs":["Domain","Domain/Dto"]`) {
+		t.Errorf("files: %s", b)
+	}
+	os.WriteFile(filepath.Join(s.Dir, "Shop.API", "logo.png"), []byte{0x89, 'P', 'N', 'G', 0, 1}, 0o644)
+	if w := call("GET", "/api/code/Shop.API/file?path=logo.png", nil); !strings.Contains(w.Body.String(), `"binary":true`) {
+		t.Errorf("binary: %s", w.Body)
+	}
+	ok(call("DELETE", "/api/code/Shop.API/folder?path=Domain", nil), "rmdir")
+	if _, err := os.Stat(filepath.Join(s.Dir, "Shop.API", "Domain")); err == nil {
+		t.Error("folder still there")
+	}
+}
+
+func TestTarget(t *testing.T) {
+	src := t.TempDir()
+	put := func(p, text string) {
+		os.MkdirAll(filepath.Dir(filepath.Join(src, p)), 0o755)
+		os.WriteFile(filepath.Join(src, p), []byte(text), 0o644)
+	}
+	put("Api/Api.csproj", `<Project Sdk="Microsoft.NET.Sdk.Web"></Project>`)
+	put("Core/Core.csproj", `<Project Sdk="Microsoft.NET.Sdk"></Project>`)
+	put("Api/bin/Old.csproj", "build output: ignored")
+	if got, err := target(src, "build", ""); err == nil {
+		t.Errorf("two projects, no solution: picked %q", got)
+	}
+	if got, _ := target(src, "run", ""); got != "Api/Api.csproj" {
+		t.Errorf("run picked %q", got)
+	}
+	put("Shop.slnx", "<Solution />")
+	if got, _ := target(src, "build", ""); got != "Shop.slnx" {
+		t.Errorf("build picked %q", got)
+	}
+	if got, _ := target(src, "build", "Core/Core.csproj"); got != "Core/Core.csproj" {
+		t.Errorf("asked for Core, got %q", got)
+	}
+	if _, err := target(src, "build", "../x.csproj"); err == nil {
+		t.Error("a project outside should be refused")
 	}
 }

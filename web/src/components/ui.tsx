@@ -1,7 +1,7 @@
 import type { US1 } from '../lib/api'
 import { AnimatePresence, motion } from 'motion/react'
 import { Loader2, X } from 'lucide-react'
-import { useEffect, useState, useSyncExternalStore, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
 
 const cx = (...c: (string | false | undefined | null)[]) => c.filter(Boolean).join(' ')
 export { cx }
@@ -120,11 +120,18 @@ export function PageHeader({ title, subtitle, children }: { title: string; subti
 /** A small prompt dialog returning the typed value. */
 export function PromptModal({ open, title, initial = '', label, onSubmit, onClose }: { open: boolean; title: string; initial?: string; label: string; onSubmit: (v: string) => void; onClose: () => void }) {
   const [v, setV] = useState(initial)
-  useEffect(() => setV(initial), [initial, open])
+  const box = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    setV(initial)
+    if (!open) return
+    // autoFocus loses to the modal's opening animation: focus once it's shown, caret after the prefilled text
+    const t = setTimeout(() => { const el = box.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length) } }, 60)
+    return () => clearTimeout(t)
+  }, [initial, open])
   return (
     <Modal open={open} onClose={onClose} title={title}>
       <form onSubmit={(e) => { e.preventDefault(); if (v.trim()) onSubmit(v.trim()) }} className="space-y-4">
-        <Input autoFocus aria-label={label} placeholder={label} value={v} onChange={(e) => setV(e.target.value)} />
+        <Input ref={box} autoFocus aria-label={label} placeholder={label} value={v} onChange={(e) => setV(e.target.value)} />
         <div className="flex justify-end gap-2">
           <Button type="button" onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary">Save</Button>

@@ -1,172 +1,399 @@
-import { Code2, FilePlus2, FileText, FlaskConical, Hammer, Play, Plus, Save, SquareTerminal, Trash2 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { redo, undo } from '@codemirror/commands'
+import type { EditorView } from '@codemirror/view'
+import { ChevronDown, ChevronRight, ChevronsDownUp, Code2, FilePlus2, FileText, Files, FlaskConical, Folder, FolderOpen, FolderPlus, Hammer, Pencil, Play, Plus, RefreshCw, Trash2, X } from 'lucide-react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
-import { Button, Card, cx, Empty, IconButton, Input, PageHeader, PromptModal, Spinner, toast } from '../components/ui'
-import { api, useApi } from '../lib/api'
+import { Button, Card, cx, Empty, Input, Modal, PageHeader, PromptModal, Spinner, toast } from '../components/ui'
+import { api, bytes, useApi } from '../lib/api'
 
 const CodeEditor = lazy(() => import('../components/CodeEditor'))
 
 type Project = { name: string; updated: string }
 type Result = { step: 'restore' | 'build' | 'run' | 'test'; output: string; exit: number; timedOut: boolean; cut: boolean; ms: number }
+type Doc = { saved: string | null; draft: string; binary?: number } // saved null = loading
+type Node = { name: string; path: string; dir: boolean; kids: Node[] }
 
-const langOf = (file: string) => (file.endsWith('.cs') ? 'csharp' : file.endsWith('.ts') ? 'typescript' : file.endsWith('.js') ? 'javascript' : file.endsWith('.sql') ? 'sql' : 'text')
+const EXT: Record<string, [lang: string, label: string]> = {
+  cs: ['csharp', 'C#'], csx: ['csharp', 'C#'], ts: ['typescript', 'TypeScript'], tsx: ['typescript', 'TypeScript React'], js: ['javascript', 'JavaScript'], jsx: ['javascript', 'JavaScript React'],
+  sql: ['sql', 'SQL'], json: ['json', 'JSON'], css: ['css', 'CSS'], scss: ['css', 'SCSS'], html: ['html', 'HTML'], cshtml: ['html', 'Razor'], razor: ['html', 'Razor'],
+  csproj: ['xml', 'XML'], fsproj: ['xml', 'XML'], props: ['xml', 'XML'], targets: ['xml', 'XML'], xml: ['xml', 'XML'], config: ['xml', 'XML'], slnx: ['xml', 'XML'], resx: ['xml', 'XML'],
+  md: ['text', 'Markdown'], sln: ['text', 'Solution'],
+}
+const extOf = (f: string) => f.slice(f.lastIndexOf('.') + 1).toLowerCase()
+const langOf = (f: string) => EXT[extOf(f)] ?? ['text', 'Plain Text']
+const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1)
+const dirOf = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '')
+const under = (p: string, dir: string) => p === dir || p.startsWith(dir + '/')
+const isProj = (f: string) => /\.(cs|fs|vb)proj$/i.test(f)
+
+// File icon colours, roughly VS Code's Seti theme.
+const ICON: Record<string, string> = { cs: '#a074c4', csproj: '#a074c4', sln: '#a074c4', slnx: '#a074c4', json: '#cbcb41', ts: '#519aba', tsx: '#519aba', js: '#cbcb41', jsx: '#519aba', css: '#519aba', html: '#e37933', cshtml: '#e37933', razor: '#e37933', md: '#519aba', sql: '#f55385', xml: '#e37933', config: '#6d8086' }
+
+function tree(files: string[], dirs: string[]): Node[] {
+  const root: Node = { name: '', path: '', dir: true, kids: [] }
+  const at = new Map<string, Node>([['', root]])
+  const folder = (p: string): Node => {
+    let n = at.get(p)
+    if (!n) {
+      n = { name: baseName(p), path: p, dir: true, kids: [] }
+      at.set(p, n)
+      folder(dirOf(p)).kids.push(n)
+    }
+    return n
+  }
+  dirs.forEach(folder)
+  files.forEach((f) => folder(dirOf(f)).kids.push({ name: baseName(f), path: f, dir: false, kids: [] }))
+  const order = (n: Node) => { n.kids.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })); n.kids.forEach(order) }
+  order(root)
+  return root.kids
+}
 
 export default function Code() {
   const { user } = useUser()
   const { data: projects, reload } = useApi<Project[]>(user.admin ? '/api/code' : null)
-  const [open, setOpen] = useState<string | null>(null)
+  const [open, setOpen] = useState<string | null>(() => localStorage.getItem('code-open'))
+  const [creating, setCreating] = useState(false)
   if (!user.admin) return <Navigate to="/" replace />
-  const current = open ?? projects?.[0]?.name ?? null
+  const current = projects?.some((p) => p.name === open) ? open : projects?.[0]?.name ?? null
+  const pick = (n: string) => { localStorage.setItem('code-open', n); setOpen(n) }
   return (
     <div>
-      <PageHeader title="Code" subtitle="Small .NET projects, written here and built, run and tested on this phone. They run sandboxed: no internet, no access to your files or this app's data, and stopped after 5 minutes." />
-      <div className="grid gap-4 lg:grid-cols-[16rem_1fr]">
-        <Projects projects={projects} current={current} onOpen={setOpen} reload={reload} />
-        {current ? <Workspace key={current} name={current} onDeleted={() => { setOpen(null); reload() }} />
-          : projects && <Card className="p-6"><Empty icon={<Code2 className="size-8" />} title="No projects yet">Make one on the left: a console app to try things, a class library, or xUnit tests.</Empty></Card>}
-      </div>
+      <PageHeader title="Code" subtitle={<span className="hidden sm:inline">.NET projects, edited here and built, run and tested on this phone. Code runs sandboxed: no internet, none of your files, stopped after 5 minutes.</span>} />
+      {!projects ? <Spinner /> : current
+        ? <Workspace key={current} name={current} projects={projects} onPick={pick} onNew={() => setCreating(true)} onDeleted={() => { setOpen(null); reload() }} />
+        : <Card className="p-6"><Empty icon={<Code2 className="size-8" />} title="No projects yet"><Button className="mt-3" variant="primary" icon={<Plus className="size-4" />} onClick={() => setCreating(true)}>New project</Button></Empty></Card>}
+      <NewProject open={creating} onClose={() => setCreating(false)} onMade={(n) => { setCreating(false); reload(); pick(n) }} />
     </div>
   )
 }
 
-function Projects({ projects, current, onOpen, reload }: { projects?: Project[]; current: string | null; onOpen: (n: string) => void; reload: () => void }) {
+function NewProject({ open, onClose, onMade }: { open: boolean; onClose: () => void; onMade: (name: string) => void }) {
   const [name, setName] = useState('')
   const [template, setTemplate] = useState('console')
   const [busy, setBusy] = useState(false)
   const create = async (e: React.FormEvent) => {
     e.preventDefault()
     setBusy(true)
-    try { await api('/api/code', { body: { name, template } }); setName(''); reload(); onOpen(name) } catch (err) { toast((err as Error).message, 'err') } finally { setBusy(false) }
+    try { await api('/api/code', { body: { name, template } }); setName(''); onMade(name) } catch (err) { toast((err as Error).message, 'err') } finally { setBusy(false) }
   }
   return (
-    <Card className="h-fit p-4">
-      <h2 className="mb-2 text-sm font-semibold">Projects</h2>
-      {!projects ? <Spinner /> : (
-        <ul className="mb-4 space-y-1">
-          {projects.map((p) => (
-            <li key={p.name}>
-              <button onClick={() => onOpen(p.name)} aria-current={p.name === current} className={cx('w-full cursor-pointer truncate rounded-xl px-3 py-2 text-left text-sm', p.name === current ? 'bg-violet-500/20 text-violet-100' : 'text-zinc-300 hover:bg-white/[0.06]')}>{p.name}</button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <form onSubmit={create} className="space-y-2 border-t border-white/10 pt-3">
-        <Input aria-label="New project name" placeholder="New project name" value={name} onChange={(e) => setName(e.target.value)} pattern="[A-Za-z][A-Za-z0-9_]{0,39}" title="Letters, digits and _, starting with a letter" required />
+    <Modal open={open} onClose={onClose} title="New project">
+      <form onSubmit={create} className="space-y-3">
+        <Input autoFocus aria-label="Project name" placeholder="Project name, e.g. Shop.API" value={name} onChange={(e) => setName(e.target.value)} pattern="[A-Za-z][A-Za-z0-9_.\-]{0,59}" title="Letters, digits, _ . and -, starting with a letter" required />
         <select aria-label="Template" value={template} onChange={(e) => setTemplate(e.target.value)} className="h-10 w-full rounded-2xl border border-white/10 bg-zinc-900 px-3 text-sm text-zinc-100">
           <option value="console">Console app</option>
           <option value="classlib">Class library</option>
           <option value="xunit">xUnit tests</option>
         </select>
-        <Button type="submit" className="w-full" icon={<Plus className="size-4" />} loading={busy}>{busy ? 'Creating… (~10 s)' : 'Create'}</Button>
+        <div className="flex justify-end gap-2">
+          <Button type="button" onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant="primary" loading={busy}>{busy ? 'Creating… (~10 s)' : 'Create'}</Button>
+        </div>
       </form>
-    </Card>
+    </Modal>
   )
 }
 
-function Workspace({ name, onDeleted }: { name: string; onDeleted: () => void }) {
-  const base = `/api/code/${name}`
-  const { data, reload } = useApi<{ files: string[] }>(`${base}/files`)
-  const files = data?.files
-  const [file, setFile] = useState<string | null>(null)
-  const [text, setText] = useState<string | null>(null) // as saved
-  const [draft, setDraft] = useState('')
-  const [adding, setAdding] = useState(false)
+// One project, laid out like VS Code: explorer, tabs, editor, output panel, status bar.
+function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string; projects: Project[]; onPick: (n: string) => void; onNew: () => void; onDeleted: () => void }) {
+  const base = `/api/code/${encodeURIComponent(name)}`
+  const { data, reload } = useApi<{ files: string[]; dirs: string[] }>(`${base}/files`)
+  const files = useMemo(() => data?.files ?? [], [data])
+  const nodes = useMemo(() => tree(files, data?.dirs ?? []), [files, data])
+  const projs = files.filter(isProj)
+
+  const [tabs, setTabs] = useState<string[]>([])
+  const [active, setActive] = useState<string | null>(null)
+  const [docs, setDocs] = useState<Record<string, Doc>>({})
+  const [sel, setSel] = useState<{ path: string; dir: boolean } | null>(null)
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const [explorer, setExplorer] = useState(false) // the drawer on a phone; always shown on wide screens
+  const [prompt, setPrompt] = useState<null | { kind: 'file' | 'folder' | 'rename'; initial: string }>(null)
+  const [startup, setStartup] = useState(() => localStorage.getItem(`code-project:${name}`) ?? '')
   const [input, setInput] = useState('')
+  const [panel, setPanel] = useState<'output' | 'input' | null>('output')
   const [running, setRunning] = useState<string | null>(null)
   const [result, setResult] = useState<Result | null>(null)
-  const dirty = text !== null && draft !== text
-  const shown = file ?? files?.find((f) => f === 'Program.cs') ?? files?.find((f) => f.endsWith('.cs')) ?? files?.[0] ?? null
+  const [cursor, setCursor] = useState({ line: 1, col: 1 })
+  const view = useRef<EditorView | null>(null)
+  const touch = useMemo(() => matchMedia('(pointer: coarse)').matches, [])
 
-  useEffect(() => {
-    if (!shown) return
-    let live = true
-    setText(null)
-    api<{ text: string }>(`${base}/file?path=${encodeURIComponent(shown)}`).then((r) => { if (live) { setText(r.text); setDraft(r.text) } }).catch((e) => toast((e as Error).message, 'err'))
-    return () => { live = false }
-  }, [base, shown])
+  const doc = active ? docs[active] : undefined
+  const dirty = (p: string) => { const d = docs[p]; return !!d && d.saved !== null && d.draft !== d.saved }
 
-  const save = async () => {
-    if (!shown || !dirty) return true
-    try { await api(`${base}/file`, { method: 'PUT', body: { path: shown, text: draft } }); setText(draft); return true } catch (e) { toast((e as Error).message, 'err'); return false }
+  const openFile = (p: string) => {
+    setTabs((t) => (t.includes(p) ? t : [...t, p]))
+    setActive(p)
+    setSel({ path: p, dir: false })
+    setExplorer(false)
+    setExpanded((e) => { const n = new Set(e); for (let d = dirOf(p); d; d = dirOf(d)) n.add(d); return n })
+    if (docs[p]) return
+    setDocs((d) => ({ ...d, [p]: { saved: null, draft: '' } }))
+    api<{ text?: string; binary?: boolean; size?: number }>(`${base}/file?path=${encodeURIComponent(p)}`)
+      .then((r) => setDocs((d) => ({ ...d, [p]: r.binary ? { saved: '', draft: '', binary: r.size ?? 0 } : { saved: r.text ?? '', draft: r.text ?? '' } })))
+      .catch((e) => { toast((e as Error).message, 'err'); closeTab(p, true) })
   }
-  const pick = async (f: string) => { if (await save()) setFile(f) }
-  const add = async (path: string) => {
-    setAdding(false)
-    const cls = path.split('/').pop()!.replace(/\.cs$/, '')
-    const starter = path.endsWith('.cs') ? `namespace ${name};\n\npublic class ${cls}\n{\n}\n` : ''
-    try { await save(); await api(`${base}/file`, { method: 'PUT', body: { path, text: starter } }); reload(); setFile(path) } catch (e) { toast((e as Error).message, 'err') }
+  // Open Program.cs (or the first C# file) the first time.
+  const first = useRef(true)
+  useEffect(() => {
+    if (!data || !first.current) return
+    first.current = false
+    const f = files.find((x) => baseName(x) === 'Program.cs') ?? files.find((x) => x.endsWith('.cs')) ?? files[0]
+    if (f) openFile(f)
+  }, [data]) // eslint-disable-line react-hooks/exhaustive-deps -- once, when the files arrive
+
+  const closeTab = (p: string, force = false) => {
+    if (!force && dirty(p) && !confirm(`Discard your changes to ${baseName(p)}?`)) return
+    setTabs((t) => {
+      const i = t.indexOf(p), next = t.filter((x) => x !== p)
+      if (active === p) setActive(next[Math.min(i, next.length - 1)] ?? null)
+      return next
+    })
+    setDocs((d) => { const n = { ...d }; delete n[p]; return n })
+  }
+  const saveOne = async (p: string) => {
+    const d = docs[p]
+    if (!d || d.saved === null || d.draft === d.saved) return true
+    try { await api(`${base}/file`, { method: 'PUT', body: { path: p, text: d.draft } }); setDocs((x) => ({ ...x, [p]: { ...x[p], saved: d.draft } })); return true } catch (e) { toast((e as Error).message, 'err'); return false }
+  }
+  const saveAll = async () => { for (const p of tabs) if (!(await saveOne(p))) return false; return true }
+
+  const run = async (action: 'build' | 'run' | 'test') => {
+    if (running || !(await saveAll())) return
+    setRunning(action)
+    setPanel('output')
+    try { setResult(await api<Result>(`${base}/run`, { body: { action, input, project: startup } })) } catch (e) { toast((e as Error).message, 'err') } finally { setRunning(null) }
+  }
+  const keys = (e: React.KeyboardEvent) => {
+    const mod = e.ctrlKey || e.metaKey
+    if (mod && e.key === 's') { e.preventDefault(); if (active) saveOne(active) }
+    else if (mod && e.key === 'Enter') { e.preventDefault(); run('run') }
+    else if (mod && e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); run('build') }
+  }
+
+  // Where New File / New Folder go: the selected folder, or the selected file's folder.
+  const here = sel ? (sel.dir ? sel.path : dirOf(sel.path)) : ''
+  const submit = async (value: string) => {
+    const p = prompt!
+    setPrompt(null)
+    const path = value.replace(/^\/+|\/+$/g, '')
+    try {
+      if (p.kind === 'file') {
+        const cls = baseName(path).replace(/\.cs$/, '')
+        const ns = [name, ...dirOf(path).split('/').filter(Boolean)].join('.').replace(/[^A-Za-z0-9_.]/g, '_')
+        const text = path.endsWith('.cs') && /^[A-Za-z_]\w*$/.test(cls) ? `namespace ${ns};\n\npublic class ${cls}\n{\n}\n` : ''
+        await api(`${base}/file`, { method: 'PUT', body: { path, text } })
+        reload()
+        openFile(path)
+      } else if (p.kind === 'folder') {
+        await api(`${base}/folder`, { method: 'PUT', body: { path } })
+        setExpanded((e) => new Set(e).add(path))
+        setSel({ path, dir: true })
+        reload()
+      } else if (sel) {
+        await api(`${base}/move`, { body: { from: sel.path, to: path } })
+        const move = (x: string) => (under(x, sel.path) ? path + x.slice(sel.path.length) : x)
+        setTabs((t) => t.map(move))
+        setDocs((d) => Object.fromEntries(Object.entries(d).map(([k, v]) => [move(k), v])))
+        setActive((a) => (a ? move(a) : a))
+        setSel({ path, dir: sel.dir })
+        reload()
+      }
+    } catch (e) { toast((e as Error).message, 'err') }
   }
   const remove = async () => {
-    if (!shown || !confirm(`Delete ${shown}?`)) return
-    try { await api(`${base}/file?path=${encodeURIComponent(shown)}`, { method: 'DELETE' }); setFile(null); reload() } catch (e) { toast((e as Error).message, 'err') }
+    if (!sel || !confirm(sel.dir ? `Delete the folder ${sel.path} and everything in it?` : `Delete ${sel.path}?`)) return
+    try {
+      await api(`${base}/${sel.dir ? 'folder' : 'file'}?path=${encodeURIComponent(sel.path)}`, { method: 'DELETE' })
+      tabs.filter((t) => under(t, sel.path)).forEach((t) => closeTab(t, true))
+      setSel(null)
+      reload()
+    } catch (e) { toast((e as Error).message, 'err') }
   }
   const removeProject = async () => {
     if (!confirm(`Delete the project ${name} and all its files? This cannot be undone.`)) return
     try { await api(base, { method: 'DELETE' }); onDeleted() } catch (e) { toast((e as Error).message, 'err') }
   }
-  const run = async (action: 'build' | 'run' | 'test') => {
-    if (running || !(await save())) return
-    setRunning(action)
-    try { setResult(await api<Result>(`${base}/run`, { body: { action, input } })) } catch (e) { toast((e as Error).message, 'err') } finally { setRunning(null) }
-  }
-  const keys = (e: React.KeyboardEvent) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save() }
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); run('run') }
-  }
+  const pickStartup = (v: string) => { setStartup(v); localStorage.setItem(`code-project:${name}`, v) }
+
+  const [lang, langLabel] = langOf(active ?? '')
+  const bar = 'flex shrink-0 items-center'
+  const iconBtn = 'grid size-7 shrink-0 cursor-pointer place-items-center rounded text-[#c5c5c5] hover:bg-white/10 disabled:opacity-40 disabled:pointer-events-none'
 
   return (
-    <Card className="min-w-0 p-4 sm:p-5">
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <h2 className="mr-auto text-lg font-semibold">{name}</h2>
-        <Button icon={<Hammer className="size-4" />} loading={running === 'build'} disabled={!!running} onClick={() => run('build')}>Build</Button>
-        <Button variant="primary" icon={<Play className="size-4" />} loading={running === 'run'} disabled={!!running} onClick={() => run('run')} title="Ctrl+Enter">{running === 'run' ? 'Running…' : 'Run'}</Button>
-        <Button icon={<FlaskConical className="size-4" />} loading={running === 'test'} disabled={!!running} onClick={() => run('test')}>Test</Button>
-        <IconButton label="Delete project" onClick={removeProject}><Trash2 className="size-4" /></IconButton>
-      </div>
-      <div className="grid gap-3 md:grid-cols-[13rem_1fr]">
-        <nav aria-label="Files" className="space-y-0.5">
-          {files?.map((f) => (
-            <button key={f} onClick={() => pick(f)} aria-current={f === shown} className={cx('flex w-full cursor-pointer items-center gap-2 truncate rounded-lg px-2 py-1.5 text-left font-mono text-xs', f === shown ? 'bg-white/10 text-zinc-100' : 'text-zinc-400 hover:bg-white/[0.05]')}>
-              <FileText className="size-3.5 shrink-0" /><span className="truncate">{f}</span>
-            </button>
-          ))}
-          <button onClick={() => setAdding(true)} className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-violet-300 hover:bg-white/[0.05]"><FilePlus2 className="size-3.5" />New file</button>
-        </nav>
-        <div className="min-w-0 space-y-2" onKeyDown={keys}>
-          {shown && <div className="flex items-center gap-2 text-xs text-zinc-500">
-            <span className="mr-auto font-mono">{shown}{dirty && ' •'}</span>
-            <Button className="h-8 px-3" icon={<Save className="size-3.5" />} disabled={!dirty} onClick={save} title="Ctrl+S">Save</Button>
-            <Button className="h-8 px-3" variant="danger" icon={<Trash2 className="size-3.5" />} onClick={remove}>Delete file</Button>
-          </div>}
-          {text === null ? <div className="grid h-96 place-items-center"><Spinner /></div> : (
-            <Suspense fallback={<div className="grid h-96 place-items-center"><Spinner /></div>}>
-              <CodeEditor key={shown} tall lang={langOf(shown ?? '')} value={text} onChange={setDraft} label={`${shown} in ${name}`} />
-            </Suspense>
-          )}
-          <details className="text-sm">
-            <summary className="cursor-pointer text-xs text-zinc-500">Program input (what Console.ReadLine reads){input && ': set'}</summary>
-            <textarea aria-label="Program input" value={input} onChange={(e) => setInput(e.target.value)} rows={3} className="mt-2 w-full rounded-2xl border border-white/10 bg-black/30 p-3 font-mono text-xs text-zinc-100" />
-          </details>
-          {running && <p className="text-xs text-zinc-500">{running === 'build' ? 'Building' : running === 'run' ? 'Building and running' : 'Building and testing'} on the phone: about 5–15 s, longer the first time or after adding a package.</p>}
-          {result && <Output r={result} />}
+    <div onKeyDown={keys} className="flex flex-col overflow-hidden rounded-xl border border-[#2b2b2b] bg-[#1e1e1e] text-[13px] text-[#cccccc] shadow-2xl" style={{ height: 'calc(100dvh - 10.5rem)', minHeight: '30rem' }}>
+      {/* Title bar: project, what to run, actions */}
+      <div className={cx(bar, 'h-10 gap-1 border-b border-[#2b2b2b] bg-[#181818] px-1.5')}>
+        <button className={cx(iconBtn, 'md:hidden')} aria-label="Explorer" aria-expanded={explorer} onClick={() => setExplorer((x) => !x)}><Files className="size-4" /></button>
+        <select aria-label="Project" value={name} onChange={(e) => onPick(e.target.value)} className="h-7 min-w-0 max-w-[40%] truncate rounded border border-[#3c3c3c] bg-[#3c3c3c] px-1.5 text-[13px] text-[#cccccc] sm:max-w-56">
+          {projects.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
+        </select>
+        <button className={iconBtn} aria-label="New project" title="New project" onClick={onNew}><Plus className="size-4" /></button>
+        {projs.length > 1 && (
+          <select aria-label="Project to build and run" title="Project to build and run" value={startup} onChange={(e) => pickStartup(e.target.value)} className="hidden h-7 min-w-0 max-w-52 truncate rounded border border-[#3c3c3c] bg-[#3c3c3c] px-1.5 text-[13px] text-[#cccccc] sm:block">
+            <option value="">Auto (solution / startup)</option>
+            {projs.map((p) => <option key={p} value={p}>{baseName(p)}</option>)}
+          </select>
+        )}
+        <div className="ml-auto flex items-center gap-0.5">
+          <button className={iconBtn} title="Build (Ctrl+Shift+B)" aria-label="Build" disabled={!!running} onClick={() => run('build')}>{running === 'build' ? <Spinner className="size-4" /> : <Hammer className="size-4" />}</button>
+          <button className={iconBtn} title="Test" aria-label="Test" disabled={!!running} onClick={() => run('test')}>{running === 'test' ? <Spinner className="size-4" /> : <FlaskConical className="size-4" />}</button>
+          <button className="flex h-7 cursor-pointer items-center gap-1 rounded bg-[#0e639c] px-2.5 text-[13px] text-white hover:bg-[#1177bb] disabled:opacity-50" title="Run (Ctrl+Enter)" disabled={!!running} onClick={() => run('run')}>
+            {running === 'run' ? <Spinner className="size-3.5" /> : <Play className="size-3.5 fill-current" />}Run
+          </button>
+          <button className={iconBtn} title="Delete project" aria-label="Delete project" onClick={removeProject}><Trash2 className="size-4" /></button>
         </div>
       </div>
-      <PromptModal open={adding} title="New file" label="Path, e.g. Models/Order.cs" onSubmit={add} onClose={() => setAdding(false)} />
-    </Card>
+      {projs.length > 1 && (
+        <select aria-label="Project to build and run" value={startup} onChange={(e) => pickStartup(e.target.value)} className="h-8 shrink-0 border-b border-[#2b2b2b] bg-[#181818] px-2 text-[13px] text-[#cccccc] sm:hidden">
+          <option value="">Run: auto (solution / startup project)</option>
+          {projs.map((p) => <option key={p} value={p}>Run: {p}</option>)}
+        </select>
+      )}
+
+      <div className="relative flex min-h-0 flex-1">
+        {/* Explorer */}
+        {explorer && <div className="absolute inset-0 z-10 bg-black/40 md:hidden" onClick={() => setExplorer(false)} />}
+        <aside aria-label="Explorer" className={cx('z-20 w-64 shrink-0 flex-col border-r border-[#2b2b2b] bg-[#181818] md:static md:flex', explorer ? 'absolute inset-y-0 left-0 flex shadow-2xl' : 'hidden')}>
+          <div className={cx(bar, 'h-9 pl-3 pr-1 text-[11px] font-semibold tracking-wide text-[#bbbbbb]')}>
+            <span className="mr-auto truncate">EXPLORER</span>
+            <button className={iconBtn} title={`New file${here ? ` in ${here}` : ''}`} aria-label="New file" onClick={() => setPrompt({ kind: 'file', initial: here ? here + '/' : '' })}><FilePlus2 className="size-4" /></button>
+            <button className={iconBtn} title={`New folder${here ? ` in ${here}` : ''}`} aria-label="New folder" onClick={() => setPrompt({ kind: 'folder', initial: here ? here + '/' : '' })}><FolderPlus className="size-4" /></button>
+            <button className={iconBtn} title="Rename or move" aria-label="Rename" disabled={!sel} onClick={() => sel && setPrompt({ kind: 'rename', initial: sel.path })}><Pencil className="size-3.5" /></button>
+            <button className={iconBtn} title="Delete" aria-label="Delete" disabled={!sel} onClick={remove}><Trash2 className="size-3.5" /></button>
+            <button className={iconBtn} title="Refresh" aria-label="Refresh" onClick={reload}><RefreshCw className="size-3.5" /></button>
+            <button className={iconBtn} title="Collapse folders" aria-label="Collapse folders" onClick={() => setExpanded(new Set())}><ChevronsDownUp className="size-3.5" /></button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto pb-4" role="tree" onClick={(e) => { if (e.target === e.currentTarget) setSel(null) }}>
+            {!data ? <div className="p-3"><Spinner /></div> : <Tree nodes={nodes} depth={0} expanded={expanded} sel={sel?.path} active={active} dirty={dirty}
+              onFolder={(n) => { setSel({ path: n.path, dir: true }); setExpanded((e) => { const x = new Set(e); if (x.has(n.path)) x.delete(n.path); else x.add(n.path); return x }) }}
+              onFile={(n) => openFile(n.path)} />}
+          </div>
+        </aside>
+
+        <main className="flex min-w-0 flex-1 flex-col">
+          {/* Tabs */}
+          <div role="tablist" className={cx(bar, 'h-9 overflow-x-auto bg-[#181818] [scrollbar-width:thin]')}>
+            {tabs.map((t) => (
+              <div key={t} role="tab" aria-selected={t === active} onClick={() => setActive(t)}
+                className={cx('group flex h-full shrink-0 cursor-pointer items-center gap-1.5 border-r border-[#2b2b2b] pl-3 pr-1', t === active ? 'border-t border-t-[#0078d4] bg-[#1e1e1e] text-white' : 'bg-[#181818] text-[#969696] hover:bg-[#1f1f1f]')}>
+                <FileIcon f={t} /><span className="max-w-40 truncate">{baseName(t)}</span>
+                <button aria-label={`Close ${baseName(t)}`} onClick={(e) => { e.stopPropagation(); closeTab(t) }} className="grid size-5 cursor-pointer place-items-center rounded hover:bg-white/10">
+                  {dirty(t) ? <span className="size-2 rounded-full bg-[#cccccc] group-hover:hidden" /> : null}
+                  <X className={cx('size-3.5', dirty(t) && 'hidden group-hover:block', t !== active && !dirty(t) && 'opacity-0 group-hover:opacity-100 max-md:opacity-100')} />
+                </button>
+              </div>
+            ))}
+          </div>
+          {/* Breadcrumb */}
+          {active && <div className={cx(bar, 'h-6 gap-1 overflow-hidden whitespace-nowrap px-3 text-[12px] text-[#a9a9a9]')}>
+            {active.split('/').map((part, i, all) => <span key={i} className="flex items-center gap-1">{i > 0 && <ChevronRight className="size-3" />}{i === all.length - 1 && <FileIcon f={active} />}{part}</span>)}
+          </div>}
+
+          {/* Editor */}
+          <div className="min-h-0 flex-1">
+            {!active ? <div className="grid h-full place-items-center p-6 text-center text-[#6e6e6e]"><div><Code2 className="mx-auto mb-3 size-12 opacity-40" />Open a file from the explorer.<div className="mt-2 text-xs">Ctrl+S save · Ctrl+Enter run · Ctrl+Shift+B build · Ctrl+F find · Ctrl+/ comment</div></div></div>
+              : !doc || doc.saved === null ? <div className="grid h-full place-items-center"><Spinner /></div>
+              : doc.binary !== undefined ? <div className="grid h-full place-items-center p-6 text-center text-[#8b8b8b]">{baseName(active)} is a binary file ({bytes(doc.binary)}): it can’t be shown in the editor.</div>
+              : <Suspense fallback={<div className="grid h-full place-items-center"><Spinner /></div>}>
+                <CodeEditor key={active} vscode lang={lang} value={doc.draft} label={`${active} in ${name}`}
+                  onChange={(v) => setDocs((d) => ({ ...d, [active]: { ...d[active], draft: v } }))}
+                  onView={(v) => { view.current = v }} onCursor={(line, col) => setCursor({ line, col })} />
+              </Suspense>}
+          </div>
+          {touch && active && doc?.binary === undefined && <KeysBar view={view} />}
+
+          {/* Panel */}
+          <div className={cx('flex shrink-0 flex-col border-t border-[#2b2b2b] bg-[#181818]', panel ? 'h-[32%] min-h-36' : '')}>
+            <div className={cx(bar, 'h-8 gap-4 px-3 text-[11px] tracking-wide')}>
+              {(['output', 'input'] as const).map((p) => (
+                <button key={p} onClick={() => setPanel(panel === p ? null : p)} className={cx('h-full cursor-pointer border-b uppercase', panel === p ? 'border-[#e7e7e7] text-[#e7e7e7]' : 'border-transparent text-[#969696] hover:text-[#cccccc]')}>
+                  {p === 'output' ? 'Output' : `Input${input ? ' •' : ''}`}
+                </button>
+              ))}
+              <button className={cx(iconBtn, 'ml-auto')} aria-label={panel ? 'Hide panel' : 'Show panel'} onClick={() => setPanel(panel ? null : 'output')}><ChevronDown className={cx('size-4 transition-transform', !panel && 'rotate-180')} /></button>
+            </div>
+            {panel === 'output' && <Output r={result} running={running} />}
+            {panel === 'input' && <textarea aria-label="Program input" placeholder="What Console.ReadLine reads, one line per call" value={input} onChange={(e) => setInput(e.target.value)} className="min-h-0 flex-1 resize-none bg-[#1e1e1e] px-3 py-2 font-mono text-[13px] text-[#cccccc] outline-none" />}
+          </div>
+        </main>
+      </div>
+
+      {/* Status bar */}
+      <div className={cx(bar, 'h-6 gap-3 overflow-hidden whitespace-nowrap bg-[#007acc] px-2 text-[12px] text-white')}>
+        <span className="flex items-center gap-1"><FolderOpen className="size-3.5" />{name}</span>
+        {running && <span className="flex items-center gap-1"><Spinner className="size-3" />{running === 'build' ? 'Building' : running === 'run' ? 'Building and running' : 'Testing'} on the M30…</span>}
+        {!running && result && <span>{result.exit === 0 && !result.timedOut ? '✓' : '✗'} {result.step} {(result.ms / 1000).toFixed(1)} s</span>}
+        {active && doc?.binary === undefined && <span className="ml-auto flex gap-3"><span>Ln {cursor.line}, Col {cursor.col}</span><span className="max-sm:hidden">Spaces: 4</span><span className="max-sm:hidden">UTF-8</span><span>{langLabel}</span></span>}
+      </div>
+
+      <PromptModal open={!!prompt} title={prompt?.kind === 'file' ? 'New file' : prompt?.kind === 'folder' ? 'New folder' : 'Rename or move'} initial={prompt?.initial ?? ''}
+        label={prompt?.kind === 'folder' ? 'Folder path, e.g. Models' : 'Path, e.g. Models/Order.cs'} onSubmit={submit} onClose={() => setPrompt(null)} />
+    </div>
   )
 }
 
-function Output({ r }: { r: Result }) {
+function FileIcon({ f }: { f: string }) {
+  const e = extOf(f)
+  if (e === 'cs') return <span className="shrink-0 font-mono text-[9px] font-bold" style={{ color: ICON.cs }}>C#</span>
+  return <FileText className="size-3.5 shrink-0" style={{ color: ICON[e] ?? '#8b8b8b' }} />
+}
+
+function Tree({ nodes, depth, expanded, sel, active, dirty, onFolder, onFile }: {
+  nodes: Node[]; depth: number; expanded: Set<string>; sel?: string; active: string | null; dirty: (p: string) => boolean; onFolder: (n: Node) => void; onFile: (n: Node) => void
+}) {
+  return nodes.map((n) => {
+    const open = n.dir && expanded.has(n.path)
+    return (
+      <div key={n.path} role="none">
+        <button role="treeitem" aria-expanded={n.dir ? open : undefined} aria-selected={sel === n.path} onClick={() => (n.dir ? onFolder(n) : onFile(n))}
+          className={cx('flex h-[26px] w-full cursor-pointer items-center gap-1.5 pr-2 text-left md:h-[22px]', sel === n.path ? 'bg-[#04395e] outline outline-1 -outline-offset-1 outline-[#0078d4]' : 'hover:bg-[#2a2d2e]', !n.dir && active === n.path && sel !== n.path && 'bg-[#37373d]')}
+          style={{ paddingLeft: 8 + depth * 12 }}>
+          {n.dir ? <>{open ? <ChevronDown className="size-4 shrink-0" /> : <ChevronRight className="size-4 shrink-0" />}<Folder className="size-3.5 shrink-0 text-[#dcb67a]" /></> : <><span className="w-4 shrink-0" /><FileIcon f={n.path} /></>}
+          <span className="truncate">{n.name}</span>
+          {!n.dir && dirty(n.path) && <span className="ml-auto size-2 shrink-0 rounded-full bg-[#cccccc]" />}
+        </button>
+        {open && <Tree nodes={n.kids} depth={depth + 1} expanded={expanded} sel={sel} active={active} dirty={dirty} onFolder={onFolder} onFile={onFile} />}
+      </div>
+    )
+  })
+}
+
+// The phone's keyboard has no Tab and buries brackets: one tap each, without closing the keyboard.
+function KeysBar({ view }: { view: React.RefObject<EditorView | null> }) {
+  const put = (text: string, back = 0) => {
+    const v = view.current
+    if (!v) return
+    const { from, to } = v.state.selection.main
+    v.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length - back }, scrollIntoView: true })
+    v.focus()
+  }
+  const keys: [string, () => void][] = [
+    ['⇥', () => put('    ')], ['{ }', () => put('{}', 1)], ['( )', () => put('()', 1)], ['[ ]', () => put('[]', 1)], ['" "', () => put('""', 1)],
+    [';', () => put(';')], ['=>', () => put(' => ')], ['<', () => put('<')], ['>', () => put('>')], ['=', () => put('=')], ['!', () => put('!')],
+    ['&', () => put('&')], ['|', () => put('|')], ['$', () => put('$')], ['_', () => put('_')],
+    ['↶', () => { if (view.current) undo(view.current) }], ['↷', () => { if (view.current) redo(view.current) }],
+  ]
+  return (
+    <div className="flex shrink-0 gap-1 overflow-x-auto border-t border-[#2b2b2b] bg-[#252526] px-1 py-1 [scrollbar-width:none]">
+      {keys.map(([k, f]) => (
+        <button key={k} onPointerDown={(e) => { e.preventDefault(); f() }} className="h-9 min-w-10 shrink-0 cursor-pointer rounded bg-[#3c3c3c] px-2 font-mono text-[14px] text-[#e0e0e0] active:bg-[#0e639c]">{k}</button>
+      ))}
+    </div>
+  )
+}
+
+function Output({ r, running }: { r: Result | null; running: string | null }) {
+  if (running) return <div className="flex-1 px-3 py-2 font-mono text-[13px] text-[#8b8b8b]">{running === 'run' ? 'Building and running' : running === 'build' ? 'Building' : 'Testing'} on the phone: about 5–15 s, longer the first time or after adding a package…</div>
+  if (!r) return <div className="flex-1 px-3 py-2 text-[13px] text-[#6e6e6e]">Build, Run or Test: the output shows here.</div>
   const ok = r.exit === 0 && !r.timedOut
   const what = { restore: 'Restoring packages', build: 'Build', run: 'Run', test: 'Tests' }[r.step]
-  const status = r.timedOut ? 'stopped after 5 minutes' : ok ? (r.step === 'run' ? 'finished' : 'succeeded') : `failed (exit code ${r.exit})`
+  const status = r.timedOut ? 'stopped after 5 minutes' : ok ? (r.step === 'run' ? 'finished' : 'succeeded') : `failed${r.exit > 0 ? ` (exit code ${r.exit})` : ''}`
   return (
-    <div className="rounded-xl border border-white/10 bg-black/40 p-3" aria-live="polite">
-      <div className={cx('mb-1 flex items-center gap-1.5 text-xs', ok ? 'text-zinc-500' : 'text-rose-300')}>
-        <SquareTerminal className="size-3.5" />{what} {status} · {(r.ms / 1000).toFixed(1)} s
-      </div>
-      <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-zinc-200">
+    <div className="min-h-0 flex-1 overflow-auto px-3 py-2" aria-live="polite">
+      <div className={cx('mb-1 text-[12px]', ok ? 'text-[#89d185]' : 'text-[#f48771]')}>{what} {status} · {(r.ms / 1000).toFixed(1)} s</div>
+      <pre className="whitespace-pre-wrap break-words font-mono text-[13px] leading-relaxed text-[#cccccc]">
         {r.output.trim() || (ok ? '(no output)' : '')}{r.cut && '\n… cut here: more than 64 KB of output'}
       </pre>
     </div>

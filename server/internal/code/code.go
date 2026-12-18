@@ -16,10 +16,12 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"m30cloud/internal/auth"
 	"m30cloud/internal/httpx"
@@ -35,7 +37,7 @@ type Service struct {
 }
 
 var (
-	nameRe    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,39}$`) // also its C# namespace
+	nameRe    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,59}$`) // a folder name; dotnet new makes . and - fit a namespace
 	templates = map[string]bool{"console": true, "classlib": true, "xunit": true}
 	actions   = map[string]string{"build": "build", "run": "run", "test": "test"}
 )
@@ -63,6 +65,9 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("GET /api/code/{name}/file", admin(s.project(s.getFile)))
 	mux.Handle("PUT /api/code/{name}/file", admin(s.project(s.putFile)))
 	mux.Handle("DELETE /api/code/{name}/file", admin(s.project(s.delFile)))
+	mux.Handle("PUT /api/code/{name}/folder", admin(s.project(s.mkdir)))
+	mux.Handle("DELETE /api/code/{name}/folder", admin(s.project(s.rmdir)))
+	mux.Handle("POST /api/code/{name}/move", admin(s.project(s.move)))
 	mux.Handle("POST /api/code/{name}/run", admin(s.project(s.run)))
 }
 
@@ -85,32 +90,45 @@ func relPath(p string) (string, error) {
 	if p == "" {
 		return "", errors.New("a file name is needed")
 	}
-	if top, _, _ := strings.Cut(p, "/"); top == "bin" || top == "obj" {
-		return "", errors.New("bin/ and obj/ are build output: they aren't kept")
+	for _, part := range strings.Split(p, "/") {
+		if skipDirs[part] {
+			return "", errors.New(part + "/ folders aren't kept: build output, or another tool's")
+		}
 	}
 	return p, nil
 }
 
+// skipDirs are never part of the sources, at any depth: build output, and other tools' folders.
+var skipDirs = map[string]bool{"bin": true, "obj": true, ".vs": true, ".git": true, ".idea": true, "node_modules": true}
+
 // sources lists a project's files (slash paths), skipping build output.
 func sources(src string) ([]string, error) {
-	var out []string
-	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+	files, _, err := walk(src)
+	return files, err
+}
+
+// walk lists a project's files and folders (slash paths, sorted), skipping skipDirs.
+func walk(src string) (files, dirs []string, err error) {
+	err = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		rel, _ := filepath.Rel(src, p)
 		rel = filepath.ToSlash(rel)
-		if d.IsDir() {
-			if rel == "bin" || rel == "obj" {
-				return filepath.SkipDir
-			}
-			return nil
+		switch {
+		case rel == ".":
+		case d.IsDir() && skipDirs[d.Name()]:
+			return filepath.SkipDir
+		case d.IsDir():
+			dirs = append(dirs, rel)
+		default:
+			files = append(files, rel)
 		}
-		out = append(out, rel)
 		return nil
 	})
-	sort.Strings(out)
-	return out, err
+	sort.Strings(files)
+	sort.Strings(dirs)
+	return files, dirs, err
 }
 
 func (s *Service) list(w http.ResponseWriter, r *http.Request) {
@@ -204,12 +222,12 @@ func (s *Service) remove(w http.ResponseWriter, r *http.Request, name, src strin
 }
 
 func (s *Service) files(w http.ResponseWriter, r *http.Request, name, src string) {
-	files, err := sources(src)
+	files, dirs, err := walk(src)
 	if err != nil {
 		httpx.Error(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"files": files})
+	httpx.JSON(w, http.StatusOK, map[string]any{"files": files, "dirs": dirs})
 }
 
 func (s *Service) getFile(w http.ResponseWriter, r *http.Request, name, src string) {
@@ -221,6 +239,10 @@ func (s *Service) getFile(w http.ResponseWriter, r *http.Request, name, src stri
 	data, err := os.ReadFile(filepath.Join(src, filepath.FromSlash(rel)))
 	if err != nil {
 		httpx.Error(w, http.StatusNotFound, "no such file")
+		return
+	}
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 { // an image, a database, a font...
+		httpx.JSON(w, http.StatusOK, map[string]any{"binary": true, "size": len(data)})
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]string{"text": string(data)})
@@ -269,7 +291,73 @@ func (s *Service) delFile(w http.ResponseWriter, r *http.Request, name, src stri
 		httpx.Error(w, http.StatusNotFound, "no such file")
 		return
 	}
-	for d := filepath.Dir(p); d != src && os.Remove(d) == nil; d = filepath.Dir(d) { // drop folders left empty
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Service) mkdir(w http.ResponseWriter, r *http.Request, name, src string) {
+	var in struct{ Path string }
+	if !httpx.Read(w, r, &in) {
+		return
+	}
+	rel, err := relPath(in.Path)
+	if err != nil {
+		httpx.Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(src, filepath.FromSlash(rel)), 0o755); err != nil {
+		httpx.Error(w, http.StatusConflict, "a file with that name is in the way")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// rmdir deletes a folder and everything in it.
+func (s *Service) rmdir(w http.ResponseWriter, r *http.Request, name, src string) {
+	rel, err := relPath(r.URL.Query().Get("path"))
+	if err != nil {
+		httpx.Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	p := filepath.Join(src, filepath.FromSlash(rel))
+	if st, err := os.Stat(p); err != nil || !st.IsDir() {
+		httpx.Error(w, http.StatusNotFound, "no such folder")
+		return
+	}
+	if err := os.RemoveAll(p); err != nil {
+		httpx.Error(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// move renames or moves a file or folder inside the project.
+func (s *Service) move(w http.ResponseWriter, r *http.Request, name, src string) {
+	var in struct{ From, To string }
+	if !httpx.Read(w, r, &in) {
+		return
+	}
+	from, err := relPath(in.From)
+	to, err2 := relPath(in.To)
+	if err = errors.Join(err, err2); err != nil {
+		httpx.Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	pf, pt := filepath.Join(src, filepath.FromSlash(from)), filepath.Join(src, filepath.FromSlash(to))
+	if _, err := os.Stat(pf); err != nil {
+		httpx.Error(w, http.StatusNotFound, "no such file or folder")
+		return
+	}
+	if _, err := os.Stat(pt); err == nil || strings.HasPrefix(to+"/", from+"/") {
+		httpx.Error(w, http.StatusConflict, "something is already called "+to)
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(pt), 0o755); err != nil {
+		httpx.Error(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := os.Rename(pf, pt); err != nil {
+		httpx.Error(w, http.StatusInternalServerError, err.Error())
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -351,14 +439,71 @@ type Step struct {
 	sandbox.Result
 }
 
+var runnableRe = regexp.MustCompile(`(?i)Sdk\.Web|Sdk\.Worker|<OutputType>\s*(Win)?Exe\s*<`)
+
+// target picks what dotnet works on: project when the page names one; for run, the only console or web project;
+// otherwise the one solution at the top, the one project at the top, or the only project there is.
+func target(src, action, project string) (string, error) {
+	files, err := sources(src)
+	if err != nil {
+		return "", err
+	}
+	isProj := func(f string) bool { return strings.HasSuffix(strings.ToLower(f), "proj") && path.Ext(f) != "" }
+	if project != "" {
+		if rel, err := relPath(project); err == nil && isProj(rel) && slices.Contains(files, rel) {
+			return rel, nil
+		}
+		return "", errors.New("no such project file: " + project)
+	}
+	var slns, top, all, runnable []string
+	for _, f := range files {
+		ext, atTop := strings.ToLower(path.Ext(f)), !strings.Contains(f, "/")
+		if (ext == ".sln" || ext == ".slnx") && atTop {
+			slns = append(slns, f)
+		}
+		if isProj(f) {
+			all = append(all, f)
+			if atTop {
+				top = append(top, f)
+			}
+			if b, _ := os.ReadFile(filepath.Join(src, filepath.FromSlash(f))); runnableRe.Match(b) {
+				runnable = append(runnable, f)
+			}
+		}
+	}
+	if action == "run" {
+		if len(runnable) == 1 {
+			return runnable[0], nil
+		}
+		if len(runnable) == 0 {
+			return "", errors.New("nothing to run: there is no console app or web project here")
+		}
+		return "", errors.New("pick which project to run (next to Run): " + strings.Join(runnable, ", "))
+	}
+	for _, c := range [][]string{slns, top, all} {
+		if len(c) == 1 {
+			return c[0], nil
+		}
+	}
+	if len(all) == 0 {
+		return "", errors.New("there is no .NET project here (no .csproj)")
+	}
+	return "", errors.New("pick a project (next to Run): " + strings.Join(all, ", "))
+}
+
 // Run restores packages if the project files changed (the only step with network), then builds, runs or tests it.
-func (s *Service) Run(ctx context.Context, name, src, action, input string) (Step, error) {
+// project picks one project file; "" lets target choose.
+func (s *Service) Run(ctx context.Context, name, src, action, project, input string) (Step, error) {
 	dotnet, err := sandbox.Dotnet()
 	if err != nil {
 		return Step{}, err
 	}
 	if err := s.ready(); err != nil {
 		return Step{}, err
+	}
+	what, err := target(src, action, project)
+	if err != nil {
+		return Step{action, sandbox.Result{Output: err.Error(), Exit: -1}}, nil
 	}
 	work, err := s.sync(name, src)
 	if err != nil {
@@ -369,7 +514,7 @@ func (s *Service) Run(ctx context.Context, name, src, action, input string) (Ste
 	fresh := s.restored[name] == hash
 	s.mu.Unlock()
 	if _, err := os.Stat(filepath.Join(work, "obj", "project.assets.json")); !fresh || err != nil {
-		res, err := sandbox.Run(ctx, s.opts(work, true, ""), dotnet, "restore", "-nodeReuse:false")
+		res, err := sandbox.Run(ctx, s.opts(work, true, ""), dotnet, "restore", what, "-nodeReuse:false")
 		if err != nil || res.Exit != 0 || res.TimedOut {
 			return Step{"restore", tidy(res, work)}, err
 		}
@@ -380,9 +525,9 @@ func (s *Service) Run(ctx context.Context, name, src, action, input string) (Ste
 		s.restored[name] = hash
 		s.mu.Unlock()
 	}
-	args := []string{actions[action], "--no-restore", "-nodeReuse:false", "-p:UseSharedCompilation=false", "-clp:NoSummary", "-v", "q"}
+	args := []string{actions[action], what, "--no-restore", "-nodeReuse:false", "-p:UseSharedCompilation=false", "-clp:NoSummary", "-v", "q"}
 	if action == "run" {
-		args = []string{"run", "--no-restore", "--property:UseSharedCompilation=false", "-v", "q"} // the build's own output stays quiet
+		args = []string{"run", "--project", what, "--no-restore", "--property:UseSharedCompilation=false", "-v", "q"} // the build's own output stays quiet
 	}
 	res, err := sandbox.Run(ctx, s.opts(work, false, input), dotnet, args...)
 	return Step{action, tidy(res, work)}, err
@@ -397,7 +542,7 @@ func tidy(r sandbox.Result, work string) sandbox.Result {
 }
 
 func (s *Service) run(w http.ResponseWriter, r *http.Request, name, src string) {
-	var in struct{ Action, Input string }
+	var in struct{ Action, Input, Project string }
 	if !httpx.Read(w, r, &in) {
 		return
 	}
@@ -405,7 +550,7 @@ func (s *Service) run(w http.ResponseWriter, r *http.Request, name, src string) 
 		httpx.Error(w, http.StatusBadRequest, "action is build, run or test")
 		return
 	}
-	step, err := s.Run(r.Context(), name, src, in.Action, in.Input)
+	step, err := s.Run(r.Context(), name, src, in.Action, in.Project, in.Input)
 	if err != nil {
 		httpx.Error(w, http.StatusServiceUnavailable, err.Error())
 		return
