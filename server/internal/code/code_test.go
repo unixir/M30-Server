@@ -179,3 +179,75 @@ func TestTarget(t *testing.T) {
 		t.Error("a project outside should be refused")
 	}
 }
+
+func TestPythonRules(t *testing.T) {
+	if !isPython([]string{"main.py", "util/x.py"}) || isPython([]string{"a.py", "App.csproj"}) || isPython([]string{"README.md"}) {
+		t.Error("isPython")
+	}
+	for _, c := range []struct {
+		files      []string
+		want, pick string
+		bad        bool
+	}{
+		{[]string{"app.py", "main.py"}, "", "main.py", false},
+		{[]string{"bot.py", "test_bot.py", "lib/util.py"}, "", "bot.py", false},
+		{[]string{"a.py", "b.py"}, "", "", true},
+		{[]string{"test_a.py"}, "", "", true},
+		{[]string{"a.py", "b.py"}, "b.py", "b.py", false},
+		{[]string{"main.py"}, "../etc/x.py", "main.py", false},
+	} {
+		got, err := pyEntry(c.files, c.want)
+		if got != c.pick || (err != nil) != c.bad {
+			t.Errorf("pyEntry(%v, %q) = %q, %v", c.files, c.want, got, err)
+		}
+	}
+	if hasPackages([]byte("# none\n\n  # still none\n")) || !hasPackages([]byte("# x\nrequests==2.32.3\n")) {
+		t.Error("hasPackages")
+	}
+}
+
+// A real round trip on a machine with the sandbox user and python3 (the phone): create, run with input, test, a
+// syntax error found by Build, and a traceback whose paths are relative to the project.
+func TestPythonProject(t *testing.T) {
+	if _, err := sandbox.Python(); err != nil {
+		t.Skip(err)
+	}
+	if err := sandbox.Own(t.TempDir()); err != nil {
+		t.Skip(err) // Windows, or Linux without the sandbox user, e.g. GitHub's runner
+	}
+	s := &Service{Dir: t.TempDir(), Work: t.TempDir()}
+	if d := os.Getenv("M30_TOOLS_DIR"); d != "" {
+		s.Work = filepath.Join(d, "test")
+		t.Cleanup(func() { os.RemoveAll(s.Work) })
+	}
+	call := caller(s)
+	if w := call("POST", "/api/code", map[string]string{"name": "Py", "template": "python"}); w.Code != 200 {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	src := filepath.Join(s.Dir, "Py")
+	run := func(action, input string) Step {
+		t.Helper()
+		st, err := s.Run(context.Background(), "Py", src, action, "", input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	if st := run("run", "Ann\n"); st.Exit != 0 || strings.TrimSpace(st.Output) != "Hello, Ann!" {
+		t.Errorf("run: %+v", st)
+	}
+	if st := run("run", ""); strings.TrimSpace(st.Output) != "Hello, world!" {
+		t.Errorf("run without input: %+v", st)
+	}
+	if st := run("test", ""); st.Exit != 0 || !strings.Contains(st.Output, "OK") {
+		t.Errorf("test: %+v", st)
+	}
+	call("PUT", "/api/code/Py/file", map[string]string{"path": "main.py", "text": "def f(:\n    pass\n"})
+	if st := run("build", ""); st.Exit == 0 || !strings.Contains(st.Output, "main.py(1,7): error") {
+		t.Errorf("build: %+v", st)
+	}
+	call("PUT", "/api/code/Py/file", map[string]string{"path": "main.py", "text": "1 / 0\n"})
+	if st := run("run", ""); st.Exit == 0 || !strings.Contains(st.Output, `File "main.py", line 1`) {
+		t.Errorf("traceback: %+v", st)
+	}
+}

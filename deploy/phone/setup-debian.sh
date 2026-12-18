@@ -22,7 +22,7 @@ mkdir -p /tmp && chmod 1777 /tmp
 # apt's sandbox user has no network on Android (only group 3003 does), so run it as root.
 echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/01android-root
 apt-get update
-apt-get install -y --no-install-recommends openssh-server ca-certificates curl procps libvips-tools ffmpeg tzdata git
+apt-get install -y --no-install-recommends openssh-server ca-certificates curl procps libvips-tools ffmpeg tzdata git python3 python3-venv
 curl -fsSL https://pkgs.tailscale.com/stable/debian/bookworm.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg
 echo 'deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/debian bookworm main' > /etc/apt/sources.list.d/tailscale.list
 apt-get update && apt-get install -y --no-install-recommends tailscale

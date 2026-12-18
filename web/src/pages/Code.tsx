@@ -18,7 +18,7 @@ const EXT: Record<string, [lang: string, label: string]> = {
   cs: ['csharp', 'C#'], csx: ['csharp', 'C#'], ts: ['typescript', 'TypeScript'], tsx: ['typescript', 'TypeScript React'], js: ['javascript', 'JavaScript'], jsx: ['javascript', 'JavaScript React'],
   sql: ['sql', 'SQL'], json: ['json', 'JSON'], css: ['css', 'CSS'], scss: ['css', 'SCSS'], html: ['html', 'HTML'], cshtml: ['html', 'Razor'], razor: ['html', 'Razor'],
   csproj: ['xml', 'XML'], fsproj: ['xml', 'XML'], props: ['xml', 'XML'], targets: ['xml', 'XML'], xml: ['xml', 'XML'], config: ['xml', 'XML'], slnx: ['xml', 'XML'], resx: ['xml', 'XML'],
-  md: ['text', 'Markdown'], sln: ['text', 'Solution'],
+  md: ['text', 'Markdown'], sln: ['text', 'Solution'], py: ['python', 'Python'], txt: ['text', 'Plain Text'], toml: ['text', 'TOML'],
 }
 const extOf = (f: string) => f.slice(f.lastIndexOf('.') + 1).toLowerCase()
 const langOf = (f: string) => EXT[extOf(f)] ?? ['text', 'Plain Text']
@@ -26,9 +26,10 @@ const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1)
 const dirOf = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '')
 const under = (p: string, dir: string) => p === dir || p.startsWith(dir + '/')
 const isProj = (f: string) => /\.(cs|fs|vb)proj$/i.test(f)
+const isPyMain = (f: string) => /\.py$/i.test(f) && !/(^|\/)test_[^/]*$|_test\.py$/i.test(f) // a .py file Run can start
 
 // File icon colours, roughly VS Code's Seti theme.
-const ICON: Record<string, string> = { cs: '#a074c4', csproj: '#a074c4', sln: '#a074c4', slnx: '#a074c4', json: '#cbcb41', ts: '#519aba', tsx: '#519aba', js: '#cbcb41', jsx: '#519aba', css: '#519aba', html: '#e37933', cshtml: '#e37933', razor: '#e37933', md: '#519aba', sql: '#f55385', xml: '#e37933', config: '#6d8086' }
+const ICON: Record<string, string> = { cs: '#a074c4', csproj: '#a074c4', sln: '#a074c4', slnx: '#a074c4', json: '#cbcb41', ts: '#519aba', tsx: '#519aba', js: '#cbcb41', jsx: '#519aba', css: '#519aba', html: '#e37933', cshtml: '#e37933', razor: '#e37933', md: '#519aba', py: '#519aba', sql: '#f55385', xml: '#e37933', config: '#6d8086' }
 
 function tree(files: string[], dirs: string[]): Node[] {
   const root: Node = { name: '', path: '', dir: true, kids: [] }
@@ -59,7 +60,7 @@ export default function Code() {
   const pick = (n: string) => { localStorage.setItem('code-open', n); setOpen(n) }
   return (
     <div>
-      <PageHeader title="Code" subtitle={<span className="hidden sm:inline">.NET projects, edited here and built, run and tested on this phone. Code runs sandboxed: no internet, none of your files, stopped after 5 minutes.</span>} />
+      <PageHeader title="Code" subtitle={<span className="hidden sm:inline">.NET and Python projects, edited here and built, run and tested on this phone. Code runs sandboxed: no internet, none of your files, stopped after 5 minutes.</span>} />
       {!projects ? <Spinner /> : current
         ? <Workspace key={current} name={current} projects={projects} onPick={pick} onNew={() => setCreating(true)} onDeleted={() => { setOpen(null); reload() }} />
         : <Card className="p-6"><Empty icon={<Code2 className="size-8" />} title="No projects yet"><Button className="mt-3" variant="primary" icon={<Plus className="size-4" />} onClick={() => setCreating(true)}>New project</Button></Empty></Card>}
@@ -85,6 +86,7 @@ function NewProject({ open, onClose, onMade }: { open: boolean; onClose: () => v
           <option value="console">Console app</option>
           <option value="classlib">Class library</option>
           <option value="xunit">xUnit tests</option>
+          <option value="python">Python app (with unittest tests)</option>
         </select>
         <div className="flex justify-end gap-2">
           <Button type="button" onClick={onClose}>Cancel</Button>
@@ -102,6 +104,8 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
   const files = useMemo(() => data?.files ?? [], [data])
   const nodes = useMemo(() => tree(files, data?.dirs ?? []), [files, data])
   const projs = files.filter(isProj)
+  const py = projs.length === 0 && !files.some((f) => /\.slnx?$/i.test(f)) && files.some((f) => f.endsWith('.py'))
+  const runnables = py ? files.filter(isPyMain) : projs // what the Run picker offers
 
   const [tabs, setTabs] = useState<string[]>([])
   const [active, setActive] = useState<string | null>(null)
@@ -230,14 +234,14 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
           {projects.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
         </select>
         <button className={iconBtn} aria-label="New project" title="New project" onClick={onNew}><Plus className="size-4" /></button>
-        {projs.length > 1 && (
+        {runnables.length > 1 && (
           <select aria-label="Project to build and run" title="Project to build and run" value={startup} onChange={(e) => pickStartup(e.target.value)} className="hidden h-7 min-w-0 max-w-52 truncate rounded border border-[#3c3c3c] bg-[#3c3c3c] px-1.5 text-[13px] text-[#cccccc] sm:block">
-            <option value="">Auto (solution / startup)</option>
-            {projs.map((p) => <option key={p} value={p}>{baseName(p)}</option>)}
+            <option value="">{py ? 'Auto (main.py)' : 'Auto (solution / startup)'}</option>
+            {runnables.map((p) => <option key={p} value={p}>{baseName(p)}</option>)}
           </select>
         )}
         <div className="ml-auto flex items-center gap-0.5">
-          <button className={iconBtn} title="Build (Ctrl+Shift+B)" aria-label="Build" disabled={!!running} onClick={() => run('build')}>{running === 'build' ? <Spinner className="size-4" /> : <Hammer className="size-4" />}</button>
+          <button className={iconBtn} title={py ? 'Check syntax (Ctrl+Shift+B)' : 'Build (Ctrl+Shift+B)'} aria-label="Build" disabled={!!running} onClick={() => run('build')}>{running === 'build' ? <Spinner className="size-4" /> : <Hammer className="size-4" />}</button>
           <button className={iconBtn} title="Test" aria-label="Test" disabled={!!running} onClick={() => run('test')}>{running === 'test' ? <Spinner className="size-4" /> : <FlaskConical className="size-4" />}</button>
           <button className="flex h-7 cursor-pointer items-center gap-1 rounded bg-[#0e639c] px-2.5 text-[13px] text-white hover:bg-[#1177bb] disabled:opacity-50" title="Run (Ctrl+Enter)" disabled={!!running} onClick={() => run('run')}>
             {running === 'run' ? <Spinner className="size-3.5" /> : <Play className="size-3.5 fill-current" />}Run
@@ -245,10 +249,10 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
           <button className={iconBtn} title="Delete project" aria-label="Delete project" onClick={removeProject}><Trash2 className="size-4" /></button>
         </div>
       </div>
-      {projs.length > 1 && (
+      {runnables.length > 1 && (
         <select aria-label="Project to build and run" value={startup} onChange={(e) => pickStartup(e.target.value)} className="h-8 shrink-0 border-b border-[#2b2b2b] bg-[#181818] px-2 text-[13px] text-[#cccccc] sm:hidden">
-          <option value="">Run: auto (solution / startup project)</option>
-          {projs.map((p) => <option key={p} value={p}>Run: {p}</option>)}
+          <option value="">{py ? 'Run: auto (main.py)' : 'Run: auto (solution / startup project)'}</option>
+          {runnables.map((p) => <option key={p} value={p}>Run: {p}</option>)}
         </select>
       )}
 
@@ -314,8 +318,8 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
               ))}
               <button className={cx(iconBtn, 'ml-auto')} aria-label={panel ? 'Hide panel' : 'Show panel'} onClick={() => setPanel(panel ? null : 'output')}><ChevronDown className={cx('size-4 transition-transform', !panel && 'rotate-180')} /></button>
             </div>
-            {panel === 'output' && <Output r={result} running={running} />}
-            {panel === 'input' && <textarea aria-label="Program input" placeholder="What Console.ReadLine reads, one line per call" value={input} onChange={(e) => setInput(e.target.value)} className="min-h-0 flex-1 resize-none bg-[#1e1e1e] px-3 py-2 font-mono text-[13px] text-[#cccccc] outline-none" />}
+            {panel === 'output' && <Output r={result} running={running} py={py} />}
+            {panel === 'input' && <textarea aria-label="Program input" placeholder={py ? 'What input() reads, one line per call' : 'What Console.ReadLine reads, one line per call'} value={input} onChange={(e) => setInput(e.target.value)} className="min-h-0 flex-1 resize-none bg-[#1e1e1e] px-3 py-2 font-mono text-[13px] text-[#cccccc] outline-none" />}
           </div>
         </main>
       </div>
@@ -323,7 +327,7 @@ function Workspace({ name, projects, onPick, onNew, onDeleted }: { name: string;
       {/* Status bar */}
       <div className={cx(bar, 'h-6 gap-3 overflow-hidden whitespace-nowrap bg-[#007acc] px-2 text-[12px] text-white')}>
         <span className="flex items-center gap-1"><FolderOpen className="size-3.5" />{name}</span>
-        {running && <span className="flex items-center gap-1"><Spinner className="size-3" />{running === 'build' ? 'Building' : running === 'run' ? 'Building and running' : 'Testing'} on the M30…</span>}
+        {running && <span className="flex items-center gap-1"><Spinner className="size-3" />{running === 'build' ? (py ? 'Checking' : 'Building') : running === 'run' ? (py ? 'Running' : 'Building and running') : 'Testing'} on the M30…</span>}
         {!running && result && <span>{result.exit === 0 && !result.timedOut ? '✓' : '✗'} {result.step} {(result.ms / 1000).toFixed(1)} s</span>}
         {active && doc?.binary === undefined && <span className="ml-auto flex gap-3"><span>Ln {cursor.line}, Col {cursor.col}</span><span className="max-sm:hidden">Spaces: 4</span><span className="max-sm:hidden">UTF-8</span><span>{langLabel}</span></span>}
       </div>
@@ -384,11 +388,11 @@ function KeysBar({ view }: { view: React.RefObject<EditorView | null> }) {
   )
 }
 
-function Output({ r, running }: { r: Result | null; running: string | null }) {
-  if (running) return <div className="flex-1 px-3 py-2 font-mono text-[13px] text-[#8b8b8b]">{running === 'run' ? 'Building and running' : running === 'build' ? 'Building' : 'Testing'} on the phone: about 5–15 s, longer the first time or after adding a package…</div>
+function Output({ r, running, py }: { r: Result | null; running: string | null; py: boolean }) {
+  if (running) return <div className="flex-1 px-3 py-2 font-mono text-[13px] text-[#8b8b8b]">{running === 'run' ? (py ? 'Running' : 'Building and running') : running === 'build' ? (py ? 'Checking' : 'Building') : 'Testing'} on the phone: {py ? 'a second or two, longer after changing requirements.txt' : 'about 5–15 s, longer the first time or after adding a package'}…</div>
   if (!r) return <div className="flex-1 px-3 py-2 text-[13px] text-[#6e6e6e]">Build, Run or Test: the output shows here.</div>
   const ok = r.exit === 0 && !r.timedOut
-  const what = { restore: 'Restoring packages', build: 'Build', run: 'Run', test: 'Tests' }[r.step]
+  const what = { restore: py ? 'Installing packages' : 'Restoring packages', build: py ? 'Syntax check' : 'Build', run: 'Run', test: 'Tests' }[r.step]
   const status = r.timedOut ? 'stopped after 5 minutes' : ok ? (r.step === 'run' ? 'finished' : 'succeeded') : `failed${r.exit > 0 ? ` (exit code ${r.exit})` : ''}`
   return (
     <div className="min-h-0 flex-1 overflow-auto px-3 py-2" aria-live="polite">

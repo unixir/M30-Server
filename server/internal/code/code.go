@@ -1,4 +1,4 @@
-// Package code is the Code page: small .NET projects the owner writes in the app, built, run and tested on the
+// Package code is the Code page: small .NET and Python projects the owner writes in the app, built, run and tested on the
 // phone in the sandbox. Sources live in Dir (under /srv: root-only). Each build copies them into Work/projects/<name>,
 // a folder the sandbox user owns, where bin/ and obj/ stay between builds. So a program that wrecks its own folder
 // never touches the sources, and the next build puts them back.
@@ -38,7 +38,7 @@ type Service struct {
 
 var (
 	nameRe    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,59}$`) // a folder name; dotnet new makes . and - fit a namespace
-	templates = map[string]bool{"console": true, "classlib": true, "xunit": true}
+	templates = map[string]bool{"console": true, "classlib": true, "xunit": true, "python": true}
 	actions   = map[string]string{"build": "build", "run": "run", "test": "test"}
 )
 
@@ -99,7 +99,8 @@ func relPath(p string) (string, error) {
 }
 
 // skipDirs are never part of the sources, at any depth: build output, and other tools' folders.
-var skipDirs = map[string]bool{"bin": true, "obj": true, ".vs": true, ".git": true, ".idea": true, "node_modules": true}
+var skipDirs = map[string]bool{"bin": true, "obj": true, ".vs": true, ".git": true, ".idea": true, "node_modules": true,
+	".venv": true, "__pycache__": true, ".pytest_cache": true}
 
 // sources lists a project's files (slash paths), skipping build output.
 func sources(src string) ([]string, error) {
@@ -147,19 +148,28 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, out)
 }
 
-// create makes a project from a .NET template (dotnet new, in the sandbox) and keeps its sources.
+// create makes a project from a .NET template (dotnet new, in the sandbox), or the Python one, and keeps its sources.
 func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 	var in struct{ Name, Template string }
 	if !httpx.Read(w, r, &in) {
 		return
 	}
 	if !nameRe.MatchString(in.Name) || !templates[in.Template] {
-		httpx.Error(w, http.StatusBadRequest, "a name of letters, digits and _ (starting with a letter), and a template: console, classlib or xunit")
+		httpx.Error(w, http.StatusBadRequest, "a name of letters, digits and _ (starting with a letter), and a template: console, classlib, xunit or python")
 		return
 	}
 	src := filepath.Join(s.Dir, in.Name)
 	if _, err := os.Stat(src); err == nil {
 		httpx.Error(w, http.StatusConflict, "there is already a project called "+in.Name)
+		return
+	}
+	if in.Template == "python" {
+		if err := createPython(src); err != nil {
+			os.RemoveAll(src)
+			httpx.Error(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		httpx.JSON(w, http.StatusOK, map[string]string{"name": in.Name})
 		return
 	}
 	dotnet, err := sandbox.Dotnet()
@@ -494,6 +504,13 @@ func target(src, action, project string) (string, error) {
 // Run restores packages if the project files changed (the only step with network), then builds, runs or tests it.
 // project picks one project file; "" lets target choose.
 func (s *Service) Run(ctx context.Context, name, src, action, project, input string) (Step, error) {
+	files, err := sources(src)
+	if err != nil {
+		return Step{}, err
+	}
+	if isPython(files) {
+		return s.runPython(ctx, name, src, action, project, input, files)
+	}
 	dotnet, err := sandbox.Dotnet()
 	if err != nil {
 		return Step{}, err
