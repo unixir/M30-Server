@@ -311,7 +311,8 @@ type questionView struct {
 	Correct  bool     `json:"correct"`
 	Given    string   `json:"given,omitempty"`
 	Attempts int      `json:"attempts"`
-	// shown only once the question is answered
+	// sent with the page so the browser can mark mcq and output questions, and recognise the model answer, offline;
+	// the page shows them only after an answer. (The hidden tests of code questions are never sent.)
 	Answer  string `json:"answer,omitempty"`
 	Model   string `json:"model,omitempty"`
 	Explain string `json:"explain,omitempty"`
@@ -357,9 +358,9 @@ func (s *Service) topicView(t *Topic, st State) topicView {
 		if ts != nil {
 			if a, ok := ts.Answers[q.ID]; ok {
 				qv.Answered, qv.Correct, qv.Given, qv.Attempts = true, a.Correct, a.Given, a.Attempts
-				q.reveal(&qv)
 			}
 		}
+		q.reveal(&qv) // always: the page marks mcq and output answers itself, so it works with no network
 		v.Quiz = append(v.Quiz, qv)
 	}
 	for i, x := range topics {

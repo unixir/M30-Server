@@ -211,3 +211,11 @@ The test login is in `data/test-credentials.txt` (git-ignored, and it belongs to
 The repo is **public** on GitHub (`origin`: unixir/M30-Server). Never commit credentials, keys, tailnet IPs, or anything from `data/`. Earlier commits already contain the phone's serial number and partition layout.
 
 **On this PC:** Go ✅, Node ✅, adb ✅, Samsung USB driver ✅, Odin ✅, Python ✅, Docker Desktop is installed but no longer needed.
+
+### Python course offline (added 2026-12-19)
+Meant for travelling with a poor connection. The topic payload carries the answers of mcq and output questions and every
+model answer (never the hidden tests), so those are marked in the browser at once; code is marked instantly only when it
+equals the model answer, otherwise the server runs the tests. An unmodified lesson example shows its saved result instead
+of running. Answers made in the browser are queued in localStorage (`py.queue`, `web/src/lib/pyoffline.ts`) and sent in
+order when the server can be reached; opened topics and the overview are cached (`py.topic.*`, `py.overview`) for the next
+visit. What was typed in a question is kept (`py.draft.*`), also across "Retry the quiz".

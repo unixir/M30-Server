@@ -90,7 +90,7 @@ func TestCourseFlow(t *testing.T) {
 		}
 	}
 
-	// A topic shows no answers until a question is answered.
+	// A topic carries what the page needs to mark mcq and output questions offline, but never the hidden tests.
 	var tv topicView
 	id := "basics"
 	a.do("GET", "/api/python/topics/"+id, nil, &tv)
@@ -98,8 +98,11 @@ func TestCourseFlow(t *testing.T) {
 		t.Fatalf("topic: %+v", tv)
 	}
 	for _, q := range tv.Quiz {
-		if q.Answer != "" || q.Model != "" || q.Explain != "" || q.Answered {
-			t.Fatalf("answer leaked before answering: %+v", q)
+		if q.Answered || q.Explain == "" {
+			t.Fatalf("topic opened with a question already answered, or without its explanation: %+v", q)
+		}
+		if (q.Kind == "mcq" || q.Kind == "output") && q.Answer == "" {
+			t.Fatalf("the page needs the answer to mark %s questions offline: %+v", q.Kind, q)
 		}
 	}
 	raw := httptest.NewRecorder()

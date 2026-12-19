@@ -1,9 +1,10 @@
 import { CheckCircle2, ChevronLeft, ChevronRight, Circle, CircleDot, Flame, ListChecks, Menu, Play, RotateCcw, Target, Trophy } from 'lucide-react'
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Navigate, NavLink, useNavigate, useParams } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, Card, cx, Md, PageHeader, Progress, Spinner, toast } from '../components/ui'
 import { api, useApi } from '../lib/api'
+import { enqueue, flush, get, normalize, put, queued } from '../lib/pyoffline'
 
 // The Python course: a sidebar of topics with progress dots, short lessons in the style of w3schools (examples you
 // can try), a quiz at the end of each topic, and a dashboard with progress and knowledge scores. Content and marking
@@ -20,7 +21,7 @@ type Overview = {
 type QView = { id: string; kind: 'mcq' | 'output' | 'code'; q: string; choices?: string[]; answered: boolean; correct: boolean; given?: string; attempts: number; answer?: string; model?: string; explain?: string }
 type TopicView = TopicInfo & { track: string; lesson: string; quiz: QView[]; need: number; prev?: string; next?: string }
 type Result = { correct: boolean; answer?: string; model?: string; explain?: string; output?: string; timedOut?: boolean; done: boolean; right: number }
-type RunResult = { output: string; exit: number; timedOut: boolean; cut: boolean; ms: number }
+type RunResult = { output: string; exit: number; timedOut: boolean; cut: boolean; ms: number; saved?: boolean }
 type SyntaxErr = { line: number; col: number; code: string; msg: string }
 
 const CodeEditor = lazy(() => import('../components/CodeEditor')) // CodeMirror loads only when an editor opens
@@ -29,8 +30,19 @@ export default function Python() {
   const { user } = useUser()
   const { '*': rest } = useParams()
   const id = rest?.replace(/\/$/, '') || ''
-  const { data, reload } = useApi<Overview>(user.admin ? '/api/python' : null)
+  const { data: live, reload } = useApi<Overview>(user.admin ? '/api/python' : null)
+  const data = live ?? get<Overview | undefined>('py.overview', undefined) // the last one seen, while the server can't be reached
+  useEffect(() => { if (live) put('py.overview', live) }, [live])
   const [menu, setMenu] = useState(false) // the topic list, opened on phones
+  const [waiting, setWaiting] = useState(queued().length)
+  useEffect(() => { // answers made offline go to the server as soon as it can be reached
+    const sync = async () => { if (queued().length && (await flush())) reload(); setWaiting(queued().length) }
+    sync()
+    const t = setInterval(sync, 20000)
+    window.addEventListener('online', sync)
+    window.addEventListener('py:queued', sync)
+    return () => { clearInterval(t); window.removeEventListener('online', sync); window.removeEventListener('py:queued', sync) }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => setMenu(false), [id])
   if (!user.admin) return <Navigate to="/" replace />
   return (
@@ -42,6 +54,7 @@ export default function Python() {
         </Card>
       </div>
       <div className="min-w-0">
+        {waiting > 0 && <div role="status" className="mb-3 rounded-xl border border-amber-400/30 bg-amber-500/[0.08] px-3 py-2 text-xs text-amber-200">{waiting} answer{waiting === 1 ? '' : 's'} saved on this device, waiting for the server. They are sent by themselves when it can be reached.</div>}
         {!data ? <div className="grid place-items-center py-24"><Spinner className="size-8" /></div>
           : id ? <TopicPage key={id} id={id} data={data} refresh={reload} /> : <Dashboard data={data} />}
       </div>
@@ -154,13 +167,38 @@ function Dashboard({ data }: { data: Overview }) {
 // ---------- a topic ----------
 
 function TopicPage({ id, data, refresh }: { id: string; data: Overview; refresh: () => void }) {
-  const { data: tv, error, setData } = useApi<TopicView>(`/api/python/topics/${id}`)
+  const cacheKey = `py.topic.${id}`
+  const [tv, setTv] = useState<TopicView | undefined>(() => get<TopicView | undefined>(cacheKey, undefined)) // the copy from the last visit shows first
+  const [error, setError] = useState('')
+  const cur = useRef(tv)
+  const setData = (v: TopicView) => { cur.current = v; setTv(v); put(cacheKey, v) }
   const nav = useNavigate()
-  useEffect(() => { api(`/api/python/topics/${id}/open`, { method: 'POST' }).then(refresh).catch(() => {}) }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
-  if (error) return <Card className="p-6 text-sm text-zinc-400">{error}</Card>
+  useEffect(() => {
+    let gone = false
+    api(`/api/python/topics/${id}/open`, { method: 'POST' }).then(refresh).catch(() => {})
+    ;(async () => {
+      await flush()
+      if (queued().length) return // answers still waiting here are newer than the server's copy
+      try { const v = await api<TopicView>(`/api/python/topics/${id}`); if (!gone) { setData(v); setError('') } } catch (e) { if (!gone && !cur.current) setError((e as Error).message) }
+    })()
+    return () => { gone = true }
+  }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (error && !tv) return <Card className="p-6 text-sm text-zinc-400">{error}</Card>
   if (!tv) return <div className="grid place-items-center py-24"><Spinner className="size-8" /></div>
   const track = data.tracks.find((t) => t.key === tv.track)
-  const reload = async () => { setData(await api<TopicView>(`/api/python/topics/${id}`)); refresh() }
+  /** Notes an answer in the page at once (marking was done here or by the server), then lets the server catch up. */
+  const record = (qid: string, given: string, correct: boolean, queue: boolean): boolean => {
+    const before = cur.current ?? tv
+    const next = applyAnswer(before, qid, given, correct)
+    setData(next)
+    if (queue) { enqueue({ op: 'answer', topic: id, id: qid, given }); window.dispatchEvent(new Event('py:queued')) }
+    return before.status !== 'done' && next.status === 'done'
+  }
+  const retryQuiz = () => {
+    setData(applyRetry(cur.current ?? tv))
+    enqueue({ op: 'retry', topic: id })
+    window.dispatchEvent(new Event('py:queued'))
+  }
   const prevNext = (
     <div className="flex items-center justify-between gap-2">
       <Button disabled={!tv.prev} icon={<ChevronLeft className="size-4" />} onClick={() => nav(`/python/${tv.prev}`)}>Previous</Button>
@@ -175,10 +213,22 @@ function TopicPage({ id, data, refresh }: { id: string; data: Overview; refresh:
         <Dot s={tv.status} />
       </div>
       <Card className="p-5 sm:p-6"><Lesson md={tv.lesson} tryIt /></Card>
-      <Quiz tv={tv} reload={reload} setTopic={setData} />
+      <Quiz tv={tv} record={record} retryQuiz={retryQuiz} refresh={refresh} />
       <div className="mt-6">{prevNext}</div>
     </div>
   )
+}
+
+/** The topic as the server will have it once it has seen this answer. */
+function applyAnswer(tv: TopicView, qid: string, given: string, correct: boolean): TopicView {
+  const quiz = tv.quiz.map((q) => (q.id === qid ? { ...q, answered: true, correct, given, attempts: q.attempts + 1 } : q))
+  const right = quiz.filter((q) => q.correct).length
+  return { ...tv, quiz, right, answered: quiz.filter((q) => q.answered).length, status: tv.status === 'done' || right >= tv.need ? 'done' : 'progress' }
+}
+
+/** A retried quiz: every answer cleared, the topic stays done if it was. */
+function applyRetry(tv: TopicView): TopicView {
+  return { ...tv, quiz: tv.quiz.map((q) => ({ ...q, answered: false, correct: false, given: undefined, attempts: 0 })), right: 0, answered: 0, status: tv.status === 'done' ? 'done' : 'progress' }
 }
 
 // ---------- lessons: markdown with example boxes ----------
@@ -254,7 +304,7 @@ function Example({ b, tryIt }: { b: Extract<Block, { t: 'code' }>; tryIt?: boole
         <span>{b.info === 'output' ? 'Output' : lang === 'python' ? 'Example' : lang}</span>
         {runnable && <button type="button" onClick={() => setOpen((o) => !o)} className="cursor-pointer rounded-md bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-400">{open ? 'Close editor' : 'Try it Yourself »'}</button>}
       </div>
-      {open ? <TryIt code={b.body} /> : <pre className="overflow-x-auto p-3 text-[13px] leading-relaxed"><code>{highlight(b.body, lang)}</code></pre>}
+      {open ? <TryIt code={b.body} out={b.out} /> : <pre className="overflow-x-auto p-3 text-[13px] leading-relaxed"><code>{highlight(b.body, lang)}</code></pre>}
       {b.out !== undefined && !open && (
         <div className="border-t border-white/10 bg-white/[0.03] px-3 py-2">
           <div className="text-[11px] uppercase tracking-wide text-zinc-500">Result</div>
@@ -270,18 +320,19 @@ function Output({ r }: { r: RunResult }) {
     <div className="rounded-xl border border-white/10 bg-black/40 p-3 text-xs">
       <pre className="max-h-72 overflow-auto whitespace-pre-wrap text-zinc-200">{r.output || (r.timedOut ? '' : '(no output)')}</pre>
       <div className="mt-1 text-zinc-500">
-        {r.timedOut ? 'Stopped: it ran too long.' : r.exit === 0 ? 'Finished' : `Exited with code ${r.exit}`}{r.cut && ' · output cut'} · {(r.ms / 1000).toFixed(1)} s
+        {r.saved ? 'Result saved with the lesson. Change the code to run it on the M30.' : <>{r.timedOut ? 'Stopped: it ran too long.' : r.exit === 0 ? 'Finished' : `Exited with code ${r.exit}`}{r.cut && ' · output cut'} · {(r.ms / 1000).toFixed(1)} s</>}
       </div>
     </div>
   )
 }
 
 /** "Try it Yourself": the example in an editor, run on the M30 in the sandbox. */
-function TryIt({ code }: { code: string }) {
+function TryIt({ code, out }: { code: string; out?: string }) {
   const [src, setSrc] = useState(code)
   const [ran, setRan] = useState<RunResult | null>(null)
   const [busy, setBusy] = useState(false)
   const run = async () => {
+    if (src === code && out !== undefined) return setRan({ output: out, exit: 0, timedOut: false, cut: false, ms: 0, saved: true }) // the lesson already has its result
     setBusy(true)
     try { setRan(await api<RunResult>('/api/python/run', { body: { code: src } })) } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false) }
   }
@@ -299,11 +350,11 @@ function TryIt({ code }: { code: string }) {
 
 // ---------- the quiz ----------
 
-function Quiz({ tv, reload, setTopic }: { tv: TopicView; reload: () => Promise<void>; setTopic: (t: TopicView) => void }) {
+type Recorder = (qid: string, given: string, correct: boolean, queue: boolean) => boolean
+
+function Quiz({ tv, record, retryQuiz, refresh }: { tv: TopicView; record: Recorder; retryQuiz: () => void; refresh: () => void }) {
   const nav = useNavigate()
-  const retry = async () => {
-    try { setTopic(await api<TopicView>(`/api/python/topics/${tv.id}/retry`, { method: 'POST' })); window.scrollTo({ top: document.getElementById('quiz')?.offsetTop ?? 0, behavior: 'smooth' }) } catch (e) { toast((e as Error).message, 'err') }
-  }
+  const retry = () => { retryQuiz(); window.scrollTo({ top: document.getElementById('quiz')?.offsetTop ?? 0, behavior: 'smooth' }) }
   const answered = tv.quiz.filter((q) => q.answered).length
   const right = tv.quiz.filter((q) => q.correct).length
   return (
@@ -313,7 +364,7 @@ function Quiz({ tv, reload, setTopic }: { tv: TopicView; reload: () => Promise<v
         <div className="text-sm text-zinc-400">{right} right · {answered}/{tv.quiz.length} answered · {tv.need} right completes the topic</div>
       </div>
       <Progress value={right / tv.quiz.length} className="mb-4" />
-      <div className="space-y-4">{tv.quiz.map((q, i) => <Question key={q.id} n={i + 1} q={q} topic={tv.id} reload={reload} />)}</div>
+      <div className="space-y-4">{tv.quiz.map((q, i) => <Question key={q.id} n={i + 1} q={q} topic={tv.id} record={record} refresh={refresh} />)}</div>
       {tv.status === 'done' && (
         <Card className="mt-4 flex flex-wrap items-center justify-between gap-3 border border-emerald-400/30 bg-emerald-500/[0.08] p-4">
           <div className="flex items-center gap-2 font-medium text-emerald-200"><CheckCircle2 className="size-5" />Topic complete{tv.next ? '. On to the next one?' : '.'}</div>
@@ -336,8 +387,10 @@ function Quiz({ tv, reload, setTopic }: { tv: TopicView; reload: () => Promise<v
 const letter = (i: number) => String.fromCharCode(65 + i)
 const KIND: Record<QView['kind'], string> = { mcq: 'choose one', output: 'what does it print?', code: 'write code' }
 
-function Question({ n, q, topic, reload }: { n: number; q: QView; topic: string; reload: () => Promise<void> }) {
-  const [given, setGiven] = useState('')
+function Question({ n, q, topic, record, refresh }: { n: number; q: QView; topic: string; record: Recorder; refresh: () => void }) {
+  const draftKey = `py.draft.${topic}.${q.id}` // what was typed last, kept for the next try, even after the quiz is retried
+  const draft = () => get<string>(draftKey, '')
+  const [given, setGiven] = useState(draft)
   const [again, setAgain] = useState(false) // answering a question that was already answered
   const [busy, setBusy] = useState(false)
   const [res, setRes] = useState<Result | null>(null) // what the last answer in this visit got, with the test output
@@ -348,18 +401,33 @@ function Question({ n, q, topic, reload }: { n: number; q: QView; topic: string;
   const [running, setRunning] = useState(false)
   const open = !q.answered || again
 
+  useEffect(() => { if (!q.answered) setGiven((g) => g || draft()) }, [q.answered]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Marks it here when the page already knows the answer; only code that isn't the model answer goes to the server. */
   const send = async (g: string) => {
     if (!g.trim() || busy) return
+    if (q.kind !== 'code') put(draftKey, g)
+    const known = q.kind === 'mcq' ? g.trim().toUpperCase() === q.answer?.toUpperCase()
+      : q.kind === 'output' ? normalize(g) === q.answer
+        : normalize(g) === normalize(q.model ?? '\u0000') ? true : undefined // undefined: only the tests can say
+    if (known !== undefined) {
+      setRes({ correct: known, answer: q.answer, model: q.model, explain: q.explain, done: false, right: 0 }); setAgain(false); setErrs(null); setNoCheck('')
+      if (record(q.id, g, known, true)) toast('Topic complete 🎉')
+      return
+    }
     setBusy(true)
     try {
       const r = await api<Result>('/api/python/answer', { body: { topic, id: q.id, given: g } })
       setRes(r); setAgain(false); setErrs(null); setNoCheck('')
-      await reload()
+      record(q.id, g, r.correct, false)
+      refresh()
       if (r.done) toast('Topic complete 🎉')
-    } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false) }
+    } catch (e) { toast(e instanceof TypeError ? 'No connection. Your code is kept here: submit it again when the server can be reached.' : (e as Error).message, 'err') } finally { setBusy(false) }
   }
   const checkAndSend = async () => {
     if (!given.trim() || busy || checking) return
+    put(draftKey, given)
+    if (normalize(given) === normalize(q.model ?? '\u0000')) return send(given) // the model answer needs no syntax check or tests
     setChecking(true); setErrs(null); setNoCheck('')
     try {
       const found = (await api<{ errors: SyntaxErr[] }>('/api/python/check', { body: { code: given } })).errors ?? []
@@ -370,10 +438,10 @@ function Question({ n, q, topic, reload }: { n: number; q: QView; topic: string;
   const run = async () => {
     if (!given.trim() || running) return
     setRunning(true)
-    try { setRan(await api<RunResult>('/api/python/run', { body: { code: given } })) } catch (e) { toast((e as Error).message, 'err') } finally { setRunning(false) }
+    try { setRan(await api<RunResult>('/api/python/run', { body: { code: given } })) } catch (e) { toast(e instanceof TypeError ? 'No connection to the M30: running needs it.' : (e as Error).message, 'err') } finally { setRunning(false) }
   }
-  const edit = (v: string) => { setGiven(v); setErrs(null); setNoCheck('') }
-  const tryAgain = () => { setAgain(true); setGiven(q.kind === 'code' ? q.given ?? '' : ''); setRes(null); setRan(null) }
+  const edit = (v: string) => { setGiven(v); put(draftKey, v); setErrs(null); setNoCheck('') }
+  const tryAgain = () => { setAgain(true); setGiven(q.kind === 'mcq' ? '' : q.given || draft()); setRes(null); setRan(null) } // code and output keep what was typed
 
   return (
     <Card className={cx('p-4 sm:p-5', q.answered && !again && (q.correct ? 'ring-1 ring-emerald-400/30' : 'ring-1 ring-rose-400/30'))}>
@@ -403,7 +471,7 @@ function Question({ n, q, topic, reload }: { n: number; q: QView; topic: string;
 
       {q.kind === 'output' && (open ? (
         <form onSubmit={(e) => { e.preventDefault(); send(given) }} className="space-y-2">
-          <textarea value={given} onChange={(e) => setGiven(e.target.value)} rows={Math.min(6, Math.max(2, (q.given ?? '').split('\n').length))} spellCheck={false} autoCapitalize="off" autoCorrect="off"
+          <textarea value={given} onChange={(e) => { setGiven(e.target.value); put(draftKey, e.target.value) }} rows={Math.min(6, Math.max(2, (q.given ?? '').split('\n').length))} spellCheck={false} autoCapitalize="off" autoCorrect="off"
             aria-label={`Output of question ${n}`} placeholder="Type exactly what it prints, one line per line"
             className="w-full rounded-xl border border-white/10 bg-black/30 p-3 font-mono text-[13px] outline-none focus:border-violet-400" />
           <Button type="submit" variant="primary" loading={busy} disabled={!given.trim()}>Check</Button>
