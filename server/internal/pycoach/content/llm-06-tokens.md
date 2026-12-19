@@ -16,11 +16,11 @@ def estimate_tokens(text):
 PRICE = {"input": 4.00, "output": 20.00}        # dollars per million tokens (example rates)
 
 def cost(input_tokens, output_tokens):
-    return (input_tokens * PRICE["input"] + output_tokens * PRICE["output"]) / 1_000_000
+    return (input_tokens * PRICE["input"] + output_tokens * PRICE["output"]) / 1_000_000  # 1_000_000: the underscores are only for readability
 
-doc = "word " * 3000
+doc = "word " * 3000  # str * n repeats the string
 print(estimate_tokens(doc))
-print(f"${cost(120_000, 2_000):.4f} per call, ${cost(120_000, 2_000) * 10_000:,.2f} for 10k calls")
+print(f"${cost(120_000, 2_000):.4f} per call, ${cost(120_000, 2_000) * 10_000:,.2f} for 10k calls")  # :.4f = 4 decimals, :,.2f = thousands separators
 ```
 ```output
 3750
@@ -47,13 +47,13 @@ def fit_history(messages, budget):
             break
         kept.append(m)
         used += t
-    kept.reverse()
+    kept.reverse()  # reverse() flips the list in place
     while kept and kept[0]["role"] != "user":      # the API wants a user turn first
-        kept.pop(0)
+        kept.pop(0)  # pop(0) removes the first item
     return kept
 
 msgs = [{"role": r, "content": c} for r, c in [
-    ("user", "a" * 400), ("assistant", "b" * 400), ("user", "c" * 40), ("assistant", "d" * 200), ("user", "e" * 20)]]
+    ("user", "a" * 400), ("assistant", "b" * 400), ("user", "c" * 40), ("assistant", "d" * 200), ("user", "e" * 20)]]  # "a" * 400 = 400 letters
 print([(m["content"][0], estimate_tokens(m["content"])) for m in msgs])
 print([m["content"][0] for m in fit_history(msgs, budget=200)])
 ```

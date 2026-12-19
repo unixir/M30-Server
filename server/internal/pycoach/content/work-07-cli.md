@@ -13,12 +13,12 @@ import argparse
 def build_parser():
     p = argparse.ArgumentParser(description="Import customers")
     p.add_argument("path", help="CSV file to import")
-    p.add_argument("--limit", type=int, default=100)
-    p.add_argument("--dry-run", action="store_true")
-    p.add_argument("-v", "--verbose", action="count", default=0)
+    p.add_argument("--limit", type=int, default=100)  # type=int converts the text
+    p.add_argument("--dry-run", action="store_true")  # store_true: a flag, False unless given
+    p.add_argument("-v", "--verbose", action="count", default=0)  # count: -v, -vv, -vvv give 1, 2, 3
     return p
 
-args = build_parser().parse_args(["data.csv", "--limit", "5", "--dry-run", "-vv"])
+args = build_parser().parse_args(["data.csv", "--limit", "5", "--dry-run", "-vv"])  # parse_args(list) is handy in tests; with no argument it reads the real command line
 print(args.path, args.limit, args.dry_run, args.verbose)
 ```
 ```output
@@ -33,12 +33,12 @@ data.csv 5 True 2
 import os
 
 os.environ["APP_MODE"] = "test"              # normally set by the shell or platform
-mode = os.environ.get("APP_MODE", "dev")
-port = int(os.getenv("PORT", "8000"))
+mode = os.environ.get("APP_MODE", "dev")  # get() with a default if unset
+port = int(os.getenv("PORT", "8000"))  # the value is always a string, so convert it
 print(mode, port)
 
 try:
-    os.environ["API_KEY_NOT_SET"]
+    os.environ["API_KEY_NOT_SET"]  # [] on a missing key raises KeyError
 except KeyError as e:
     print("missing", e)
 ```
@@ -54,11 +54,11 @@ Configuration comes from the environment (12-factor style): `os.environ["KEY"]` 
 ```python
 import subprocess, sys
 
-result = subprocess.run(
+result = subprocess.run(  # runs a child process, like Process.Start
     [sys.executable, "-c", "print('hello from a child')"],
     capture_output=True, text=True, timeout=10, check=False,
 )
-print(result.returncode, result.stdout.strip(), repr(result.stderr))
+print(result.returncode, result.stdout.strip(), repr(result.stderr))  # returncode 0 = success
 ```
 ```output
 0 hello from a child ''

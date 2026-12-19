@@ -28,18 +28,18 @@ def parse_order(d):
         out["id"] = int(d["id"])
     except (KeyError, TypeError, ValueError):
         errors["id"] = "an integer is required"
-    email = str(d.get("email", "")).strip().lower()
+    email = str(d.get("email", "")).strip().lower()  # normalise: trim and lowercase
     if "@" in email:
         out["email"] = email
     else:
         errors["email"] = "not an email address"
     try:
-        out["placed"] = date.fromisoformat(d.get("placed", ""))
+        out["placed"] = date.fromisoformat(d.get("placed", ""))  # fromisoformat parses YYYY-MM-DD
     except (TypeError, ValueError):
         errors["placed"] = "expected YYYY-MM-DD"
     if errors:
         raise ValueError(errors)
-    return Order(**out, qty=int(d.get("qty", 1)))
+    return Order(**out, qty=int(d.get("qty", 1)))  # **out unpacks the dict into named arguments
 
 print(parse_order({"id": "7", "email": " Ann@X.io ", "placed": "2026-03-01"}))
 try:
@@ -66,12 +66,12 @@ class Order(BaseModel):
     id: int
     email: EmailStr                                # needs the email-validator extra
     placed: date
-    qty: int = Field(default=1, ge=1, le=100)
-    channel: Literal["web", "app"] = "web"
+    qty: int = Field(default=1, ge=1, le=100)  # ge / le = greater / less than or equal
+    channel: Literal["web", "app"] = "web"  # Literal: only these exact values
     tags: list[str] = []
 
-    @field_validator("tags")
-    @classmethod
+    @field_validator("tags")  # runs after the type conversion
+    @classmethod  # first argument is the class, not an instance
     def lower(cls, v):
         return [t.lower() for t in v]
 

@@ -9,11 +9,11 @@ minutes: 6
 
 ```python
 for i in range(3):
-    print(i, end=" ")
+    print(i, end=" ")  # end=" " stays on the same line
 print()
-for i, ch in enumerate("ab", start=1):
+for i, ch in enumerate("ab", start=1):  # enumerate gives (index, item)
     print(i, ch)
-for a, b in zip([1, 2, 3], "xy"):
+for a, b in zip([1, 2, 3], "xy"):  # zip pairs items up and stops at the shortest
     print(a, b)
 ```
 ```output
@@ -35,7 +35,7 @@ for n in [3, 5, 7]:
     if n % 2 == 0:
         print("found even", n)
         break
-else:
+else:  # for-else: runs only if the loop never hit break
     print("no even number")
 ```
 ```output
@@ -46,9 +46,9 @@ no even number
 
 ```python
 age = 25
-print(18 <= age < 65, "adult" if age >= 18 else "minor")
+print(18 <= age < 65, "adult" if age >= 18 else "minor")  # 18 <= age < 65 is a chained comparison; "x if c else y" is the ternary
 name = None
-print(name or "anonymous", name is None)
+print(name or "anonymous", name is None)  # "or" returns the first truthy value
 ```
 ```output
 True adult
@@ -63,16 +63,16 @@ Structural pattern matching (Python 3.10+) is a `switch` that also takes things 
 
 ```python
 def describe(cmd):
-    match cmd:
-        case ["go", direction]:
+    match cmd:  # match is like switch, but it can also take shapes apart
+        case ["go", direction]:  # a two-item list starting with "go"; binds the second to direction
             return f"going {direction}"
-        case ["quit"] | ["exit"]:
+        case ["quit"] | ["exit"]:  # | means either pattern
             return "bye"
-        case {"type": "ping", "id": n}:
+        case {"type": "ping", "id": n}:  # a dict containing these keys; binds the id to n
             return f"ping {n}"
-        case int(n) if n > 100:
+        case int(n) if n > 100:  # int(n) matches any int; "if" adds a condition
             return "big number"
-        case _:
+        case _:  # _ matches anything (the default)
             return "unknown"
 
 print(describe(["go", "north"]), describe(["exit"]), describe({"type": "ping", "id": 7}), describe(500), describe("?"))

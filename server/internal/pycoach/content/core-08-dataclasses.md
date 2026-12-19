@@ -10,17 +10,17 @@ minutes: 5
 ```python
 from dataclasses import dataclass, field, replace
 
-@dataclass
+@dataclass  # generates __init__, __repr__ and __eq__ for you
 class Order:
     id: int
     customer: str
-    items: list[str] = field(default_factory=list)
+    items: list[str] = field(default_factory=list)  # a fresh list per object (never write = [])
     paid: bool = False
 
 o = Order(1, "Ann")
 o.items.append("book")
 print(o)
-print(o == Order(1, "Ann", ["book"]), replace(o, paid=True).paid)
+print(o == Order(1, "Ann", ["book"]), replace(o, paid=True).paid)  # replace() makes a modified copy
 ```
 ```output
 Order(id=1, customer='Ann', items=['book'], paid=False)
@@ -36,7 +36,7 @@ True True
 ```python
 from dataclasses import dataclass, asdict
 
-@dataclass(frozen=True, order=True)
+@dataclass(frozen=True, order=True)  # frozen = immutable, order = generates < > <= >=
 class Version:
     major: int
     minor: int = 0
@@ -45,9 +45,9 @@ class Version:
         return Version(self.major, self.minor + 1)
 
 v = Version(1, 2)
-print(v < Version(1, 3), v.bump(), asdict(v), hash(v) == hash(Version(1, 2)))
+print(v < Version(1, 3), v.bump(), asdict(v), hash(v) == hash(Version(1, 2)))  # asdict() turns it into a dict; equal frozen objects hash equal
 try:
-    v.major = 9
+    v.major = 9  # assigning to a frozen field raises
 except Exception as e:
     print(type(e).__name__)
 ```

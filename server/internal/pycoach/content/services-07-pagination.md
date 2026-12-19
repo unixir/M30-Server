@@ -15,7 +15,7 @@ from itertools import islice
 DATA = [{"id": i} for i in range(1, 8)]
 
 def fake_api(cursor=None, limit=3):                  # stands in for GET /items?cursor=...
-    start = int(cursor or 0)
+    start = int(cursor or 0)  # cursor or 0: None becomes 0
     nxt = start + limit
     return {"items": DATA[start:nxt], "next_cursor": str(nxt) if nxt < len(DATA) else None}
 
@@ -23,7 +23,7 @@ def all_items(fetch):
     cursor = None
     while True:
         page = fetch(cursor=cursor)
-        yield from page["items"]
+        yield from page["items"]  # yield from re-yields every item of the page
         cursor = page["next_cursor"]
         if cursor is None:
             return
@@ -35,7 +35,7 @@ def counted(cursor=None):
     calls.append(cursor)
     return fake_api(cursor)
 
-print([x["id"] for x in islice(all_items(counted), 4)], calls)
+print([x["id"] for x in islice(all_items(counted), 4)], calls)  # islice(gen, 4): only the first 4, so only the pages needed are fetched
 ```
 ```output
 [1, 2, 3, 4, 5, 6, 7]
@@ -52,7 +52,7 @@ The caller just loops over items; pages are fetched lazily, so taking the first 
 import re
 
 link = '<https://api.x.io/items?page=3>; rel="next", <https://api.x.io/items?page=9>; rel="last"'
-links = {rel: url for url, rel in re.findall(r'<([^>]+)>;\s*rel="(\w+)"', link)}
+links = {rel: url for url, rel in re.findall(r'<([^>]+)>;\s*rel="(\w+)"', link)}  # dict comprehension over (url, rel) regex matches
 print(links["next"])
 ```
 ```output
@@ -80,7 +80,7 @@ class TokenBucket:
 
 t = [0.0]
 bucket = TokenBucket(rate=2, capacity=3, clock=lambda: t[0])    # 2 per second, bursts of 3
-print([bucket.try_acquire() for _ in range(5)])
+print([bucket.try_acquire() for _ in range(5)])  # call it 5 times; _ is an unused loop variable
 t[0] = 1.0
 print([bucket.try_acquire() for _ in range(3)])
 ```

@@ -33,14 +33,14 @@ def fake_model(messages, tools):          # stands in for the API; a real model 
             {"type": "tool_use", "id": "tu_1", "name": "get_order", "input": {"order_id": "A1"}},
             {"type": "tool_use", "id": "tu_2", "name": "get_order", "input": {"order_id": "Z9"}},
         ]}
-    results = {r["tool_use_id"]: r for r in last}
+    results = {r["tool_use_id"]: r for r in last}  # dict comprehension: results keyed by tool_use_id
     a1 = json.loads(results["tu_1"]["content"])
     return {"stop_reason": "end_turn", "content": [{"type": "text",
         "text": f"A1 is {a1['status']}, arriving {a1['eta']}. Z9: {results['tu_2']['content']}."}]}
 
 def run(question, max_turns=5):
     messages = [{"role": "user", "content": question}]
-    for _ in range(max_turns):
+    for _ in range(max_turns):  # _ is an unused loop variable: at most max_turns rounds
         resp = fake_model(messages, TOOL_SCHEMAS)
         messages.append({"role": "assistant", "content": resp["content"]})
         if resp["stop_reason"] != "tool_use":
@@ -50,7 +50,7 @@ def run(question, max_turns=5):
             if block["type"] != "tool_use":
                 continue
             try:
-                out = json.dumps(TOOLS[block["name"]](**block["input"]))
+                out = json.dumps(TOOLS[block["name"]](**block["input"]))  # **block["input"] spreads the model's arguments into the call
                 results.append({"type": "tool_result", "tool_use_id": block["id"], "content": out})
             except Exception as e:                                  # report errors, don't crash
                 results.append({"type": "tool_result", "tool_use_id": block["id"], "content": str(e), "is_error": True})

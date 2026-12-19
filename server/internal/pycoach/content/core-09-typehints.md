@@ -8,14 +8,14 @@ minutes: 7
 Type hints are **annotations for tools and readers; Python ignores them at runtime.** A checker (`mypy`, `pyright`) or your editor reads them. Modern codebases, FastAPI and pydantic all rely on them.
 
 ```python
-def total(prices: list[float], tax: float = 0.0) -> float:
+def total(prices: list[float], tax: float = 0.0) -> float:  # hints after ":" and "->" are not enforced at runtime
     return sum(prices) * (1 + tax)
 
-def find(users: dict[str, int], name: str) -> int | None:
+def find(users: dict[str, int], name: str) -> int | None:  # int | None is a nullable int, like int?
     return users.get(name)
 
 print(total([10.0, 5.0], 0.1), find({"ann": 3}, "bo"))
-print(total.__annotations__["tax"], total([1.0]))
+print(total.__annotations__["tax"], total([1.0]))  # the hints are just stored
 ```
 ```output
 16.5 None
@@ -33,13 +33,13 @@ print(total.__annotations__["tax"], total([1.0]))
 ```python
 from typing import Protocol, TypeVar, Callable
 
-T = TypeVar("T")
+T = TypeVar("T")  # T is a generic type parameter, like <T>
 
 def first(items: list[T], default: T) -> T:
     return items[0] if items else default
 
-class Greeter(Protocol):
-    def greet(self) -> str: ...
+class Greeter(Protocol):  # Protocol = an interface matched by shape, no inheritance needed
+    def greet(self) -> str: ...  # ... is a placeholder body
 
 class English:
     def greet(self) -> str:

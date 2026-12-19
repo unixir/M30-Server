@@ -59,8 +59,8 @@ upsert = """
 INSERT INTO stock (sku, qty) VALUES (?, ?)
 ON CONFLICT (sku) DO UPDATE SET qty = stock.qty + excluded.qty
 """
-with db:
-    db.executemany(upsert, [("A1", 5), ("B2", 1), ("A1", 3)])
+with db:  # with db: one transaction, committed at the end
+    db.executemany(upsert, [("A1", 5), ("B2", 1), ("A1", 3)])  # executemany runs the statement once per tuple
 print(db.execute("SELECT * FROM stock ORDER BY sku").fetchall())
 ```
 ```output
@@ -97,9 +97,9 @@ class Base(DeclarativeBase):
 
 class Customer(Base):
     __tablename__ = "customers"
-    id: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[int] = mapped_column(primary_key=True)  # Mapped[int]: the column's Python type
     name: Mapped[str]
-    orders: Mapped[list["Order"]] = relationship(back_populates="customer")
+    orders: Mapped[list["Order"]] = relationship(back_populates="customer")  # a one-to-many collection
 
 class Order(Base):
     __tablename__ = "orders"
@@ -110,9 +110,9 @@ class Order(Base):
 
 engine = create_engine("postgresql+psycopg://app@db/shop")
 with Session(engine) as s:
-    stmt = (select(Customer.name, func.sum(Order.total))
+    stmt = (select(Customer.name, func.sum(Order.total))  # select(...) only builds the query, nothing runs yet
             .join(Order).group_by(Customer.id).order_by(func.sum(Order.total).desc()))
-    for name, spent in s.execute(stmt):
+    for name, spent in s.execute(stmt):  # execute() returns rows you can unpack
         print(name, spent)
 ```
 

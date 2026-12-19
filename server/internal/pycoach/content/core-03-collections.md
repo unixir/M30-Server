@@ -16,12 +16,12 @@ Four built-in containers cover almost everything. Know which to reach for.
 
 ```python
 nums = [3, 1, 2]
-nums.append(4); nums.extend([5, 6]); nums.insert(0, 0)
+nums.append(4); nums.extend([5, 6]); nums.insert(0, 0)  # ";" lets several statements share a line
 print(nums, len(nums))
-print(nums.pop(), nums.index(2))
-print(sorted(nums, reverse=True), nums)
+print(nums.pop(), nums.index(2))  # pop() removes and returns the last item
+print(sorted(nums, reverse=True), nums)  # sorted() returns a new list, nums is untouched
 point = (3, 4)
-x, y = point
+x, y = point  # unpacking: x = 3, y = 4
 print(x + y, point[0])
 ```
 ```output
@@ -38,14 +38,14 @@ print(x + y, point[0])
 ```python
 user = {"name": "Piyush", "role": "dev"}
 user["city"] = "Mumbai"
-print(user.get("age"), user.get("age", 0), "name" in user)
-for key, value in user.items():
+print(user.get("age"), user.get("age", 0), "name" in user)  # get() gives None (or the default) instead of raising KeyError
+for key, value in user.items():  # .items() yields (key, value) pairs
     print(key, "=", value)
 counts = {}
 for ch in "banana":
-    counts[ch] = counts.get(ch, 0) + 1
+    counts[ch] = counts.get(ch, 0) + 1  # get(ch, 0) = the count so far, or 0
 print(counts)
-merged = {**user, "role": "lead"} | {"x": 1}
+merged = {**user, "role": "lead"} | {"x": 1}  # {**d} spreads a dict, | merges two (right side wins)
 print(merged)
 ```
 ```output
@@ -63,8 +63,8 @@ city = Mumbai
 
 ```python
 a, b = {1, 2, 3}, {3, 4}
-print(a | b, a & b, a - b, a ^ b, 2 in a)
-print(list(set([3, 1, 3, 2, 1])))
+print(a | b, a & b, a - b, a ^ b, 2 in a)  # | union, & intersection, - difference, ^ in one but not both
+print(list(set([3, 1, 3, 2, 1])))  # a set drops duplicates
 ```
 ```output
 {1, 2, 3, 4} {3} {1, 2} {1, 2, 4} True

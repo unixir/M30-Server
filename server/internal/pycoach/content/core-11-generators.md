@@ -9,7 +9,7 @@ Anything you can use in a `for` loop is an **iterable**; it hands out an **itera
 
 ```python
 it = iter([10, 20])
-print(next(it), next(it), next(it, "done"))
+print(next(it), next(it), next(it, "done"))  # next(it, default) returns the default instead of raising at the end
 ```
 ```output
 10 20 done
@@ -25,14 +25,14 @@ A function with `yield` returns a **generator**: it runs until a `yield`, hands 
 def countdown(n):
     print("start")
     while n > 0:
-        yield n
+        yield n  # yield hands out a value and pauses here until the next next()
         n -= 1
     print("liftoff")
 
-gen = countdown(3)
+gen = countdown(3)  # nothing runs yet: calling a generator function only creates it
 print("created")
 print(next(gen))
-print(list(gen))
+print(list(gen))  # list() drains the rest
 ```
 ```output
 created
@@ -47,7 +47,7 @@ Nothing ran when `countdown(3)` was called; the body only runs as items are pull
 ```python
 def read_lines(lines):
     for line in lines:
-        yield line.strip()
+        yield line.strip()  # yield makes this function a generator (lazy, like C# yield return)
 
 def non_empty(lines):
     for line in lines:
@@ -56,7 +56,7 @@ def non_empty(lines):
 
 pipeline = non_empty(read_lines(["  a ", "", " b"]))
 print(list(pipeline))
-print(sum(x * x for x in range(4)))
+print(sum(x * x for x in range(4)))  # generator expression: x*x computed on demand
 ```
 ```output
 ['a', 'b']

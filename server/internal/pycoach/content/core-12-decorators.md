@@ -8,7 +8,7 @@ minutes: 7
 A **closure** is a function that remembers variables from the scope where it was defined.
 
 ```python
-def make_counter():
+def make_counter():  # a closure: step() remembers count
     count = 0
     def step():
         nonlocal count      # assign to the enclosing variable
@@ -34,7 +34,7 @@ import functools, time
 
 def timed(fn):
     @functools.wraps(fn)                # keep the original name and docstring
-    def wrapper(*args, **kwargs):
+    def wrapper(*args, **kwargs):  # *args, **kwargs = accept and pass on any arguments
         start = time.perf_counter()
         try:
             return fn(*args, **kwargs)
@@ -42,7 +42,7 @@ def timed(fn):
             print(f"{fn.__name__} took {time.perf_counter() - start < 1}")
     return wrapper
 
-@timed
+@timed  # @timed is shorthand for add = timed(add)
 def add(a, b):
     """Add two numbers."""
     return a + b
@@ -63,7 +63,7 @@ One more layer: a function that takes the arguments and returns the real decorat
 ```python
 import functools
 
-def retry(times):
+def retry(times):  # a decorator with arguments is a function returning a decorator
     def decorator(fn):
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
@@ -78,7 +78,7 @@ def retry(times):
 
 calls = []
 
-@retry(3)
+@retry(3)  # @retry(3) means flaky = retry(3)(flaky)
 def flaky():
     calls.append(1)
     if len(calls) < 3:

@@ -21,14 +21,14 @@ class Account:
         self._balance += amount
         return self
 
-    @property
+    @property  # turns the method below into a read-only field
     def balance(self):                      # read like a field
         return self._balance
 
     def __repr__(self):
         return f"Account({self.owner!r}, {self._balance})"
 
-acc = Account("Ann").deposit(50).deposit(25)
+acc = Account("Ann").deposit(50).deposit(25)  # deposit returns self, so calls can be chained
 print(acc, acc.balance, Account.bank)
 ```
 ```output
@@ -47,17 +47,17 @@ Special methods named `__x__` make your objects work with Python's syntax.
 class Money:
     def __init__(self, cents):
         self.cents = cents
-    def __add__(self, other):
+    def __add__(self, other):  # __add__ makes + work (operator overloading)
         return Money(self.cents + other.cents)
-    def __eq__(self, other):
+    def __eq__(self, other):  # __eq__ makes == work
         return isinstance(other, Money) and self.cents == other.cents
-    def __lt__(self, other):
+    def __lt__(self, other):  # __lt__ makes < work, so sorted() works
         return self.cents < other.cents
-    def __repr__(self):
+    def __repr__(self):  # __repr__ is the debug text, like ToString()
         return f"Money({self.cents})"
-    def __len__(self):
+    def __len__(self):  # __len__ is what len() calls
         return self.cents
-    def __bool__(self):
+    def __bool__(self):  # __bool__ decides truthiness
         return self.cents != 0
 
 print(Money(5) + Money(7), Money(5) == Money(5), sorted([Money(9), Money(2)]))
@@ -85,7 +85,7 @@ class Robot:                 # not an Animal at all
     def speak(self):
         return "beep"
 
-for thing in [Dog(), Robot()]:
+for thing in [Dog(), Robot()]:  # no shared base class needed: anything with speak() works (duck typing)
     print(thing.speak())
 print(isinstance(Dog(), Animal), isinstance(Robot(), Animal))
 ```

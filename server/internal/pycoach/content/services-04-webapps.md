@@ -20,12 +20,12 @@ class OrderIn(BaseModel):
 class Order(OrderIn):
     id: int
 
-DB: dict[int, Order] = {}
+DB: dict[int, Order] = {}  # a type hint on a variable: dict from int to Order
 
 def get_db():                                   # a dependency; could open and close a session
     return DB
 
-@app.get("/orders/{order_id}")
+@app.get("/orders/{order_id}")  # registers this function for GET /orders/{order_id}
 def get_order(order_id: int, db=Depends(get_db)) -> Order:        # path parameter, converted to int
     if order_id not in db:
         raise HTTPException(status_code=404, detail="no such order")
@@ -35,9 +35,9 @@ def get_order(order_id: int, db=Depends(get_db)) -> Order:        # path paramet
 def list_orders(limit: int = 10, db=Depends(get_db)) -> list[Order]:  # ?limit=5 from the query string
     return list(db.values())[:limit]
 
-@app.post("/orders", status_code=status.HTTP_201_CREATED)
+@app.post("/orders", status_code=status.HTTP_201_CREATED)  # registers POST, answering 201 Created
 async def create_order(body: OrderIn, db=Depends(get_db)) -> Order:   # body parsed and validated from JSON
-    order = Order(id=len(db) + 1, **body.model_dump())
+    order = Order(id=len(db) + 1, **body.model_dump())  # **body.model_dump() spreads the fields as named arguments
     db[order.id] = order
     return order
 ```
@@ -63,11 +63,11 @@ from wsgiref.util import setup_testing_defaults
 
 ORDERS = {1: {"id": 1, "sku": "A1"}}
 
-def app(environ, start_response):
+def app(environ, start_response):  # a WSGI app: any function taking (environ, start_response) and returning body chunks
     method, path = environ["REQUEST_METHOD"], environ["PATH_INFO"]
     if method == "GET" and path.startswith("/orders/"):
         oid = path.rsplit("/", 1)[1]
-        order = ORDERS.get(int(oid)) if oid.isdigit() else None
+        order = ORDERS.get(int(oid)) if oid.isdigit() else None  # inline if: int(...) only when it is all digits
         status, body = ("200 OK", order) if order else ("404 Not Found", {"detail": "no such order"})
     else:
         status, body = "405 Method Not Allowed", {"detail": "nope"}
@@ -79,7 +79,7 @@ def call(method, path):
     env = {"REQUEST_METHOD": method, "PATH_INFO": path}
     setup_testing_defaults(env)
     seen = {}
-    body = b"".join(app(env, lambda status, headers: seen.update(status=status)))
+    body = b"".join(app(env, lambda status, headers: seen.update(status=status)))  # the lambda stands in for start_response
     return seen["status"], json.loads(body)
 
 print(call("GET", "/orders/1"))

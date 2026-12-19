@@ -18,18 +18,18 @@ Every API wants to know who is calling. The common schemes, from simplest:
 import base64, json
 
 def b64url(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()  # urlsafe uses - and _; rstrip drops the = padding
 
 def b64url_decode(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))     # put the padding back
 
-print("Basic " + base64.b64encode(b"ann:s3cret").decode())
+print("Basic " + base64.b64encode(b"ann:s3cret").decode())  # Basic auth is only base64 of user:password, not encryption
 
 header = b64url(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
 payload = b64url(json.dumps({"sub": "user_42", "scope": "orders:read", "exp": 1767225600}).encode())
 token = f"{header}.{payload}.signature-goes-here"
 
-h, p, _ = token.split(".")
+h, p, _ = token.split(".")  # three parts; _ means "ignored"
 print(json.loads(b64url_decode(h)))
 print(json.loads(b64url_decode(p))["scope"])
 ```
@@ -50,15 +50,15 @@ def b64url(b):
     return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 
 def sign_jwt(claims, key):
-    head = b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    head = b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())  # separators=(",", ":") = compact JSON, no spaces
     body = b64url(json.dumps(claims, separators=(",", ":")).encode())
-    sig = hmac.new(key, f"{head}.{body}".encode(), hashlib.sha256).digest()
+    sig = hmac.new(key, f"{head}.{body}".encode(), hashlib.sha256).digest()  # .digest() = raw bytes
     return f"{head}.{body}.{b64url(sig)}"
 
 def verify_jwt(token, key, now):
     head, body, sig = token.split(".")
     expected = b64url(hmac.new(key, f"{head}.{body}".encode(), hashlib.sha256).digest())
-    if not hmac.compare_digest(expected, sig):
+    if not hmac.compare_digest(expected, sig):  # compare_digest: constant-time comparison
         raise ValueError("bad signature")
     claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
     if claims["exp"] <= now:

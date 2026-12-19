@@ -13,18 +13,18 @@ minutes: 7
 from collections import Counter, defaultdict, deque, namedtuple
 
 words = "the cat and the hat and the bat".split()
-print(Counter(words).most_common(2))
+print(Counter(words).most_common(2))  # Counter counts items; most_common(2) = top two
 
-groups = defaultdict(list)
+groups = defaultdict(list)  # defaultdict(list): a missing key starts as an empty list
 for w in words:
     groups[len(w)].append(w)
 print(dict(groups))
 
-q = deque([1, 2, 3], maxlen=3)
+q = deque([1, 2, 3], maxlen=3)  # deque: fast at both ends; maxlen drops the oldest when full
 q.append(4); q.appendleft(0)
 print(q)
 
-Point = namedtuple("Point", "x y")
+Point = namedtuple("Point", "x y")  # namedtuple: a tuple with named fields
 print(Point(1, 2), Point(1, 2).x)
 ```
 ```output
@@ -44,12 +44,12 @@ Point(x=1, y=2) 1
 ```python
 from itertools import chain, groupby, islice, product, accumulate, pairwise
 
-print(list(chain([1, 2], (3,), "ab")))
-print(list(product("ab", [1, 2])))
-print(list(accumulate([1, 2, 3, 4])), list(pairwise([1, 4, 9])))
-print(list(islice(range(100), 2, 8, 2)))
+print(list(chain([1, 2], (3,), "ab")))  # chain: several iterables as one
+print(list(product("ab", [1, 2])))  # product: every combination, like nested loops
+print(list(accumulate([1, 2, 3, 4])), list(pairwise([1, 4, 9])))  # accumulate = running totals; pairwise = (a, b) neighbours
+print(list(islice(range(100), 2, 8, 2)))  # islice(start, stop, step) slices any iterable
 data = sorted(["apple", "avocado", "banana", "blueberry", "cherry"])
-for letter, items in groupby(data, key=lambda s: s[0]):
+for letter, items in groupby(data, key=lambda s: s[0]):  # groupby needs the data sorted by the key first
     print(letter, list(items))
 ```
 ```output
@@ -69,17 +69,17 @@ c ['cherry']
 ```python
 from functools import partial, reduce, lru_cache, total_ordering
 
-pow2 = partial(pow, 2)
-print(pow2(10), reduce(lambda a, b: a * b, [1, 2, 3, 4]))
+pow2 = partial(pow, 2)  # partial fixes the first argument: pow2(10) = pow(2, 10)
+print(pow2(10), reduce(lambda a, b: a * b, [1, 2, 3, 4]))  # reduce folds a list into one value
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=128)  # caches results per argument
 def slow_square(n):
     return n * n
 
 slow_square(4); slow_square(4)
 print(slow_square.cache_info().hits)
 
-@total_ordering
+@total_ordering  # total_ordering fills in <=, >, >= from __eq__ and __lt__
 class Ver:
     def __init__(self, n): self.n = n
     def __eq__(self, o): return self.n == o.n

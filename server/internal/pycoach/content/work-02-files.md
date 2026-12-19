@@ -13,13 +13,13 @@ import tempfile
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    report = root / "reports" / "jan.txt"
-    report.parent.mkdir(parents=True, exist_ok=True)
-    report.write_text("alpha\nbeta\n", encoding="utf-8")
+    report = root / "reports" / "jan.txt"  # / joins path parts
+    report.parent.mkdir(parents=True, exist_ok=True)  # like mkdir -p
+    report.write_text("alpha\nbeta\n", encoding="utf-8")  # writes the whole file at once
     print(report.name, report.stem, report.suffix, report.exists())
     print(report.read_text(encoding="utf-8").splitlines())
-    for p in sorted(root.rglob("*.txt")):
-        print(p.relative_to(root), p.stat().st_size)
+    for p in sorted(root.rglob("*.txt")):  # rglob = recursive glob
+        print(p.relative_to(root), p.stat().st_size)  # the path below root
 ```
 ```output
 jan.txt jan .txt True
@@ -35,7 +35,7 @@ reports/jan.txt 11
 import tempfile, os
 
 path = os.path.join(tempfile.mkdtemp(), "data.txt")
-with open(path, "w", encoding="utf-8") as f:
+with open(path, "w", encoding="utf-8") as f:  # with closes the file at the end, like using
     f.write("café\n")
     f.write("naïve\n")
 
@@ -44,7 +44,7 @@ with open(path, encoding="utf-8") as f:       # iterating yields lines, lazily
         print(n, line.rstrip("\n"))
 
 with open(path, "rb") as f:                   # binary: bytes
-    print(f.read(5))
+    print(f.read(5))  # read(5) = the first 5 bytes
 ```
 ```output
 1 café

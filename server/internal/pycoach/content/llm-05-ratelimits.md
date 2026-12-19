@@ -19,7 +19,7 @@ class APIError(Exception):
 
 RETRYABLE = {408, 429, 500, 502, 503, 504, 529}
 
-def with_retries(call, max_attempts=5, base=1.0, cap=30.0, sleep=None, rng=random.random):
+def with_retries(call, max_attempts=5, base=1.0, cap=30.0, sleep=None, rng=random.random):  # sleep and rng are passed in so tests are deterministic
     for attempt in range(max_attempts):
         try:
             return call()
@@ -32,15 +32,15 @@ def with_retries(call, max_attempts=5, base=1.0, cap=30.0, sleep=None, rng=rando
                 delay = rng() * min(cap, base * 2 ** attempt)      # exponential backoff, full jitter
             sleep(delay)
 
-script = iter([APIError(529), APIError(429, retry_after=7), "the answer"])
+script = iter([APIError(529), APIError(429, retry_after=7), "the answer"])  # iter([...]) hands out one item per next()
 def call():
     x = next(script)
-    if isinstance(x, Exception):
-        raise x
+    if isinstance(x, Exception):  # isinstance checks the type
+        raise x  # raise x re-raises the stored exception
     return x
 
 waits = []
-print(with_retries(call, sleep=waits.append, rng=lambda: 0.5), waits)
+print(with_retries(call, sleep=waits.append, rng=lambda: 0.5), waits)  # lambda: 0.5 pins the "random" number
 
 def bad_request():
     raise APIError(400)

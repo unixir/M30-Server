@@ -26,7 +26,7 @@ print(type(count), type(price), type(name), type(ok), type(nothing))
 `/` always gives a float. `//` floors (towards minus infinity, not zero). `**` is power.
 
 ```python
-print(7 / 2, 7 // 2, -7 // 2, 7 % 3, 2 ** 100)
+print(7 / 2, 7 // 2, -7 // 2, 7 % 3, 2 ** 100)  # / true division, // floor division, % remainder, ** power
 ```
 ```output
 3.5 3 -4 1 1267650600228229401496703205376
@@ -39,8 +39,8 @@ print(7 / 2, 7 // 2, -7 // 2, 7 % 3, 2 ** 100)
 ```python
 a = [1, 2]
 b = [1, 2]
-print(a == b, a is b, a is None)
-print(bool(0), bool(""), bool([]), bool(None), bool("0"))
+print(a == b, a is b, a is None)  # == compares values, is compares identity (same object)
+print(bool(0), bool(""), bool([]), bool(None), bool("0"))  # only the non-empty string "0" is truthy
 ```
 ```output
 True False False
@@ -55,7 +55,7 @@ False False False False True
 
 ```python
 a = [1, 2]
-b = a
+b = a  # b is the same list, not a copy
 b.append(3)
 print(a)
 ```

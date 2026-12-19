@@ -13,12 +13,12 @@ Use raw strings (`r"..."`) so backslashes reach the regex engine.
 import re
 
 text = "Order #1042 shipped 2026-01-15; order #77 pending 2026-02-03"
-print(re.findall(r"#(\d+)", text))
-print(re.search(r"(\d{4})-(\d{2})-(\d{2})", text).groups())
-m = re.search(r"(?P<id>\d+) shipped", text)
-print(m["id"], m.start(), bool(re.fullmatch(r"\d+", "123")))
-print(re.sub(r"\s+", " ", "a   b \n c"), re.split(r"[;,]\s*", "a; b,c"))
-pat = re.compile(r"^[\w.+-]+@[\w-]+\.[\w.]+$")
+print(re.findall(r"#(\d+)", text))  # (\d+) is a capture group: only the digits come back
+print(re.search(r"(\d{4})-(\d{2})-(\d{2})", text).groups())  # \d{4} = exactly 4 digits; groups() = all the captures
+m = re.search(r"(?P<id>\d+) shipped", text)  # (?P<id>...) names a group
+print(m["id"], m.start(), bool(re.fullmatch(r"\d+", "123")))  # m["id"] reads it; start() is its position
+print(re.sub(r"\s+", " ", "a   b \n c"), re.split(r"[;,]\s*", "a; b,c"))  # \s+ = a run of whitespace
+pat = re.compile(r"^[\w.+-]+@[\w-]+\.[\w.]+$")  # ^ and $ anchor the whole string; [\w.+-]+ = word characters, dot, plus or dash
 print(bool(pat.match("ann@example.com")), bool(pat.match("nope@")))
 ```
 ```output
@@ -41,12 +41,12 @@ from datetime import datetime, date, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 d = datetime(2026, 1, 15, 9, 30, tzinfo=timezone.utc)
-print(d.isoformat(), d.strftime("%d %b %Y"), d.weekday())
-print(d + timedelta(days=20, hours=3))
-ist = d.astimezone(ZoneInfo("Asia/Kolkata"))
+print(d.isoformat(), d.strftime("%d %b %Y"), d.weekday())  # weekday(): Monday is 0
+print(d + timedelta(days=20, hours=3))  # timedelta is a duration
+ist = d.astimezone(ZoneInfo("Asia/Kolkata"))  # converts the time zone, same instant
 print(ist.isoformat(), ist.utcoffset())
-print(datetime.fromisoformat("2026-03-01T10:00:00+00:00") - d)
-print(datetime.strptime("03/02/2026", "%d/%m/%Y").date(), date(2026, 3, 1) > date(2026, 2, 28))
+print(datetime.fromisoformat("2026-03-01T10:00:00+00:00") - d)  # datetime - datetime = timedelta
+print(datetime.strptime("03/02/2026", "%d/%m/%Y").date(), date(2026, 3, 1) > date(2026, 2, 28))  # strptime parses text using a format string
 ```
 ```output
 2026-01-15T09:30:00+00:00 15 Jan 2026 3

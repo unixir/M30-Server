@@ -13,10 +13,10 @@ import pytest
 from myapp.pricing import total, parse_price
 
 def test_total_with_tax():
-    assert total([10, 5], tax=0.1) == pytest.approx(16.5)
+    assert total([10, 5], tax=0.1) == pytest.approx(16.5)  # approx compares floats with a tolerance
 
 def test_parse_price_rejects_text():
-    with pytest.raises(ValueError, match="not a price"):
+    with pytest.raises(ValueError, match="not a price"):  # expects this exception, message matched by regex
         parse_price("free")
 ```
 
@@ -27,7 +27,7 @@ Run with `pytest -q` (or `uv run pytest`). A failing `assert` prints both sides,
 One test, many cases: it replaces `[Theory]` / `[InlineData]`.
 
 ```python norun
-@pytest.mark.parametrize("text, expected", [
+@pytest.mark.parametrize("text, expected", [  # runs the test once per row
     ("12.50", 1250),
     (" 3 ", 300),
     ("0", 0),
@@ -41,16 +41,16 @@ def test_parse_price(text, expected):
 A **fixture** is a function that provides setup (and teardown after `yield`) to any test that names it as a parameter. They replace `[SetUp]`, constructors and test-class fixtures.
 
 ```python norun
-@pytest.fixture
+@pytest.fixture  # a fixture is shared setup, passed in by parameter name
 def db(tmp_path):                       # tmp_path is built in: a fresh temp folder
     conn = sqlite3.connect(tmp_path / "t.db")
     conn.execute("create table users (name text)")
     yield conn                          # the test runs here
     conn.close()
 
-def test_insert(db):
+def test_insert(db):  # db arrives because the parameter is named like the fixture
     db.execute("insert into users values ('ann')")
-    assert db.execute("select count(*) from users").fetchone() == (1,)
+    assert db.execute("select count(*) from users").fetchone() == (1,)  # (1,) is a one-item tuple
 ```
 
 Other built-in fixtures: `monkeypatch` (replace environment variables, attributes or functions for one test), `capsys` (capture printed output), `tmp_path`. Put shared fixtures in `conftest.py` and pytest finds them automatically.

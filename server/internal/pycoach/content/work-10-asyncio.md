@@ -10,13 +10,13 @@ minutes: 8
 ```python
 import asyncio
 
-async def fetch(name, delay):
+async def fetch(name, delay):  # async def: a coroutine, like an async Task method
     await asyncio.sleep(delay)          # a non-blocking wait
     return f"{name} done"
 
 async def main():
     print(await fetch("a", 0.01))       # one at a time
-    results = await asyncio.gather(fetch("b", 0.05), fetch("c", 0.05), fetch("d", 0.05))
+    results = await asyncio.gather(fetch("b", 0.05), fetch("c", 0.05), fetch("d", 0.05))  # gather runs them at the same time, like Task.WhenAll
     print(results)
 
 asyncio.run(main())                      # starts the loop; call once, at the top
@@ -42,15 +42,15 @@ async def worker(n):
 async def main():
     task = asyncio.create_task(worker(0.01))      # starts running in the background now
     print("scheduled")
-    print(await task)
+    print(await task)  # await task waits for its result
 
     try:
-        await asyncio.wait_for(worker(1), timeout=0.05)
+        await asyncio.wait_for(worker(1), timeout=0.05)  # wait_for gives up after the timeout
     except asyncio.TimeoutError:
         print("timed out")
 
     async with asyncio.TaskGroup() as tg:          # structured concurrency (3.11+)
-        t1 = tg.create_task(worker(0.01))
+        t1 = tg.create_task(worker(0.01))  # the group waits for all its tasks when the block ends
         t2 = tg.create_task(worker(0.02))
     print(t1.result() + t2.result())
 
@@ -77,7 +77,7 @@ def blocking():
     return "from a thread"
 
 async def main():
-    print(await asyncio.to_thread(blocking))
+    print(await asyncio.to_thread(blocking))  # to_thread runs blocking code off the event loop
 
 asyncio.run(main())
 ```

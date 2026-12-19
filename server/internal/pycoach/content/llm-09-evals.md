@@ -29,7 +29,7 @@ def prompt_v1(ticket):            # stands in for "call the model with prompt ve
 
 def prompt_v2(ticket):            # "prompt version 2", after reading v1's failures
     t = ticket.lower()
-    if any(w in t for w in ("charge", "refund")):
+    if any(w in t for w in ("charge", "refund")):  # any(...) is true if at least one word matches
         return "billing"
     if any(w in t for w in ("parcel", "package", "ship")):
         return "shipping"
@@ -38,13 +38,13 @@ def prompt_v2(ticket):            # "prompt version 2", after reading v1's failu
     return "other"
 
 def evaluate(system):
-    results = [(text, want, system(text)) for text, want in CASES]
-    accuracy = sum(want == got for _, want, got in results) / len(results)
+    results = [(text, want, system(text)) for text, want in CASES]  # a list of (text, expected, got) tuples
+    accuracy = sum(want == got for _, want, got in results) / len(results)  # sum() of True/False values counts the True ones
     return accuracy, [text for text, want, got in results if want != got]
 
-for name, system in [("v1", prompt_v1), ("v2", prompt_v2)]:
+for name, system in [("v1", prompt_v1), ("v2", prompt_v2)]:  # functions are values, so they can be listed and passed around
     acc, failing = evaluate(system)
-    print(f"{name}: {acc:.0%}, failing: {failing}")
+    print(f"{name}: {acc:.0%}, failing: {failing}")  # :.0% prints 0.5 as 50%
 ```
 ```output
 v1: 50%, failing: ['Refund still not here after 10 days', 'Can I take this with ibuprofen?', 'Do you ship to Goa?']
@@ -65,7 +65,7 @@ def check_json(output, required):
         data = json.loads(output)
     except json.JSONDecodeError:
         return False, "not JSON"
-    missing = [k for k in required if k not in data]
+    missing = [k for k in required if k not in data]  # list comprehension: the required keys that are absent
     return not missing, (f"missing {missing}" if missing else "ok")
 
 def judge(question, answer, rubric, model):
@@ -73,7 +73,7 @@ def judge(question, answer, rubric, model):
     verdict = model(prompt)
     return verdict.startswith("PASS"), verdict
 
-fake_judge = lambda p: "PASS states the 30-day window." if "30 days" in p else "FAIL does not state the time limit."
+fake_judge = lambda p: "PASS states the 30-day window." if "30 days" in p else "FAIL does not state the time limit."  # lambda: a one-line function
 
 print(check_json('{"label": "billing"}', ["label", "confidence"]))
 print(judge("Return window?", "You have 30 days.", "Must state the 30-day limit.", fake_judge))

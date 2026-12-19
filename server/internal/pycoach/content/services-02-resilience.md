@@ -16,14 +16,14 @@ import time
 class TransientError(Exception):
     pass
 
-def retry(fn, attempts=4, base=0.5, cap=8.0, sleep=time.sleep, jitter=False):
+def retry(fn, attempts=4, base=0.5, cap=8.0, sleep=time.sleep, jitter=False):  # sleep is a parameter, so tests can fake it
     for attempt in range(1, attempts + 1):
         try:
             return fn()
         except TransientError as e:
             if attempt == attempts:
                 raise                                   # out of attempts: let it fail
-            delay = min(cap, base * 2 ** (attempt - 1))
+            delay = min(cap, base * 2 ** (attempt - 1))  # base * 2 ** n doubles each attempt, up to cap
             if jitter:
                 delay = random.uniform(0, delay)        # "full jitter"
             print(f"attempt {attempt} failed ({e}); waiting {delay}s")
@@ -64,9 +64,9 @@ from email.utils import parsedate_to_datetime
 def retry_after_seconds(value, now):
     if value is None:
         return None
-    if value.isdigit():
+    if value.isdigit():  # all digits = a number of seconds
         return int(value)
-    return max(0, (parsedate_to_datetime(value) - now).total_seconds())
+    return max(0, (parsedate_to_datetime(value) - now).total_seconds())  # otherwise it is an HTTP date
 
 now = datetime(2026, 1, 5, 12, 0, 0, tzinfo=timezone.utc)
 print(retry_after_seconds("30", now))

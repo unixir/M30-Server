@@ -10,8 +10,8 @@ Strings are immutable sequences of Unicode characters. Single and double quotes 
 ```python
 name = "Piyush"
 n = 3
-print(f"{name} has {n} items, total {n * 9.5:.2f}")
-print(f"{name!r:>12}|{n:03d}|{1234567:,}")
+print(f"{name} has {n} items, total {n * 9.5:.2f}")  # f-string: {expr} is inserted, :.2f means 2 decimals
+print(f"{name!r:>12}|{n:03d}|{1234567:,}")  # !r shows quotes, :>12 right-aligns, :03d zero-pads, :, adds thousands separators
 ```
 ```output
 Piyush has 3 items, total 28.50
@@ -24,10 +24,10 @@ Piyush has 3 items, total 28.50
 
 ```python
 s = "  Hello, World  "
-print(s.strip().lower().split(", "))
-print("-".join(["a", "b", "c"]), "abc".upper(), "a,b".replace(",", ";"))
+print(s.strip().lower().split(", "))  # chained calls: trim, lowercase, split on ", "
+print("-".join(["a", "b", "c"]), "abc".upper(), "a,b".replace(",", ";"))  # sep.join(list) glues items together (the reverse of split)
 print("hello".startswith("he"), "ell" in "hello", "hello".find("l"), "hello".count("l"))
-print(s.strip()[:5], s.strip()[-5:], "hello"[::-1])
+print(s.strip()[:5], s.strip()[-5:], "hello"[::-1])  # [:5] first 5, [-5:] last 5, [::-1] reversed
 ```
 ```output
 ['hello', 'world']
@@ -48,7 +48,7 @@ path = r"C:\temp\new"          # raw: backslashes stay
 text = """line one
 line two"""
 print(path, len(text.splitlines()))
-print(re.findall(r"\d+", "a1 b22 c333"))
+print(re.findall(r"\d+", "a1 b22 c333"))  # r"\d+" is a raw string, so the regex gets \d intact
 ```
 ```output
 C:\temp\new 2

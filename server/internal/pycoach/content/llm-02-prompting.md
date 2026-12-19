@@ -17,6 +17,7 @@ EXAMPLES = [
     ("Where is my parcel? It's been 5 days.", "shipping"),
     ("I was charged twice for order 881.", "billing"),
 ]
+# string.Template: $name marks a placeholder
 TEMPLATE = Template("""Classify the ticket into one of: $labels.
 
 $examples
@@ -25,8 +26,8 @@ $ticket
 </ticket>""")
 
 def build_prompt(ticket, labels=("shipping", "billing", "medical", "other")):
-    shots = "\n".join(f"<example>\n<ticket>{t}</ticket>\n<label>{l}</label>\n</example>" for t, l in EXAMPLES)
-    return TEMPLATE.substitute(labels=", ".join(labels), examples=shots, ticket=ticket.strip())
+    shots = "\n".join(f"<example>\n<ticket>{t}</ticket>\n<label>{l}</label>\n</example>" for t, l in EXAMPLES)  # one example per line
+    return TEMPLATE.substitute(labels=", ".join(labels), examples=shots, ticket=ticket.strip())  # substitute() fills the $placeholders
 
 print(build_prompt("  Can I take this with ibuprofen?  "))
 ```
@@ -57,7 +58,7 @@ Can I take this with ibuprofen?
 Prompts often contain JSON, and JSON is full of braces that `str.format` reads as placeholders:
 
 ```python
-tpl = 'Return JSON like {"label": "..."} for: {ticket}'
+tpl = 'Return JSON like {"label": "..."} for: {ticket}'  # the JSON braces clash with str.format's {ticket}
 try:
     print(tpl.format(ticket="hi"))
 except KeyError as e:

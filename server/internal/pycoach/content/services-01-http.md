@@ -13,12 +13,12 @@ Almost every integration is HTTP: a **method**, a **URL**, **headers** and maybe
 from urllib.parse import urlencode, urlsplit, parse_qs, urljoin, quote
 
 base = "https://api.example.com/v1/"
-url = urljoin(base, "orders") + "?" + urlencode({"status": "open", "q": "red & blue", "page": 2})
+url = urljoin(base, "orders") + "?" + urlencode({"status": "open", "q": "red & blue", "page": 2})  # urljoin handles the slashes; urlencode escapes spaces and &
 print(url)
-parts = urlsplit(url)
+parts = urlsplit(url)  # urlsplit breaks a URL into parts
 print(parts.netloc, parts.path)
-print(parse_qs(parts.query))
-print(quote("a b/c"), quote("a b/c", safe=""))
+print(parse_qs(parts.query))  # parse_qs: query string -> dict of lists
+print(quote("a b/c"), quote("a b/c", safe=""))  # quote escapes; safe="" escapes "/" too
 print(urljoin("https://api.example.com/v1", "orders"))    # no trailing slash: v1 is replaced
 ```
 ```output
@@ -38,14 +38,14 @@ import json
 from http import HTTPStatus
 from urllib.request import Request
 
-body = json.dumps({"sku": "A1", "qty": 2}).encode()
-req = Request("https://api.example.com/v1/orders", data=body, method="POST",
+body = json.dumps({"sku": "A1", "qty": 2}).encode()  # .encode() turns str into bytes
+req = Request("https://api.example.com/v1/orders", data=body, method="POST",  # Request only builds the request, nothing is sent
               headers={"Content-Type": "application/json", "Authorization": "Bearer TOKEN"})
 print(req.get_method(), req.full_url)
-print(req.get_header("Content-type"), len(req.data))
+print(req.get_header("Content-type"), len(req.data))  # header names are case-insensitive
 
 for code in (200, 201, 204, 400, 401, 404, 409, 429, 500, 503):
-    print(code, HTTPStatus(code).phrase)
+    print(code, HTTPStatus(code).phrase)  # HTTPStatus(code).phrase = the standard name
 ```
 ```output
 POST https://api.example.com/v1/orders

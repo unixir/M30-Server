@@ -13,13 +13,13 @@ import sqlite3
 conn = sqlite3.connect(":memory:")
 conn.row_factory = sqlite3.Row                 # rows act like dicts
 conn.execute("create table orders (id integer primary key, customer text, total real)")
-conn.executemany("insert into orders (customer, total) values (?, ?)",
+conn.executemany("insert into orders (customer, total) values (?, ?)",  # ? placeholders: values travel separately, never pasted into the SQL
                  [("ann", 20.5), ("bo", 5.0), ("ann", 9.5)])
-conn.commit()
+conn.commit()  # commit() saves the transaction
 
 for row in conn.execute("select customer, sum(total) as spent from orders group by customer order by spent desc"):
     print(row["customer"], row["spent"])
-print(conn.execute("select count(*) from orders where customer = ?", ("ann",)).fetchone()[0])
+print(conn.execute("select count(*) from orders where customer = ?", ("ann",)).fetchone()[0])  # [0] = first column of the first row
 ```
 ```output
 ann 30.0

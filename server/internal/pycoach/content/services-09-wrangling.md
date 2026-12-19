@@ -33,10 +33,10 @@ print([(s["rep"], s["amount"]) for s in top])
 pivot = defaultdict(lambda: defaultdict(int))       # rep x region totals
 for s in sales:
     pivot[s["rep"]][s["region"]] += s["amount"]
-print({rep: dict(r) for rep, r in sorted(pivot.items())})
+print({rep: dict(r) for rep, r in sorted(pivot.items())})  # dict comprehension, sorted by rep
 
 teams = {"Ann": "A", "Bo": "B"}                     # a left join through a dict lookup
-print([(s["rep"], teams.get(s["rep"], "?")) for s in sales[:3]])
+print([(s["rep"], teams.get(s["rep"], "?")) for s in sales[:3]])  # sales[:3] = the first three
 ```
 ```output
 east 180 90 90.0
@@ -55,9 +55,9 @@ import pandas as pd
 
 df = pd.DataFrame(sales)        # or pd.read_csv("sales.csv"), pd.read_sql(query, conn), pd.read_json(...)
 
-df.groupby("region")["amount"].agg(["sum", "mean", "median"])
-df.sort_values(["amount", "rep"], ascending=[False, True]).head(2)
-df.pivot_table(index="rep", columns="region", values="amount", aggfunc="sum", fill_value=0)
+df.groupby("region")["amount"].agg(["sum", "mean", "median"])  # groupby + agg is SQL's GROUP BY
+df.sort_values(["amount", "rep"], ascending=[False, True]).head(2)  # ascending=[False, True] per column; head(2) = first two rows
+df.pivot_table(index="rep", columns="region", values="amount", aggfunc="sum", fill_value=0)  # pivot_table: one value per (row, column)
 df.merge(teams_df, on="rep", how="left")              # SQL-style join
 
 df["big"] = df["amount"] >= 100                       # a new column, vectorised

@@ -12,8 +12,8 @@ Most Python surprises for a C# developer come from the same few ideas. Know them
 ```python
 import copy
 row = [1, [2, 3]]
-shallow = row.copy()
-deep = copy.deepcopy(row)
+shallow = row.copy()  # copies only the outer list
+deep = copy.deepcopy(row)  # copies everything, nested too
 row[1].append(4)
 print(shallow, deep)
 ```
@@ -26,9 +26,9 @@ print(shallow, deep)
 ## 2. Closures capture variables, not values
 
 ```python
-funcs = [lambda: i for i in range(3)]
+funcs = [lambda: i for i in range(3)]  # every lambda sees the same i, read when it is called
 print([f() for f in funcs])
-fixed = [lambda i=i: i for i in range(3)]
+fixed = [lambda i=i: i for i in range(3)]  # i=i freezes the current value as a default argument
 print([f() for f in fixed])
 ```
 ```output
@@ -49,7 +49,7 @@ nums = [1, 2, 3, 4]
 for n in nums[:]:           # iterate over a copy
     if n % 2 == 0:
         nums.remove(n)
-print(nums, [n for n in [1, 2, 3, 4] if n % 2])
+print(nums, [n for n in [1, 2, 3, 4] if n % 2])  # round() rounds halves to the even number; 7 // -2 floors to -4
 ```
 ```output
 [1, 3] [1, 3]
@@ -66,7 +66,7 @@ Removing items from a list you are looping over skips elements. Loop over a copy
 ```python
 print(round(2.5), round(3.5), 0.1 + 0.2 == 0.3, 7 // -2)
 from decimal import Decimal
-print(Decimal("0.1") + Decimal("0.2"))
+print(Decimal("0.1") + Decimal("0.2"))  # Decimal gives exact decimal arithmetic
 ```
 ```output
 2 4 False -4

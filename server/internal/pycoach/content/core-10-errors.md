@@ -11,14 +11,14 @@ Exceptions work like C#'s, with `try/except/else/finally` and `raise`. Python fa
 def to_int(text):
     try:
         value = int(text)
-    except ValueError as e:
+    except ValueError as e:  # catch (ValueError e): "as e" names the exception
         print("bad number:", e)
         return None
-    except (TypeError, OverflowError):
+    except (TypeError, OverflowError):  # a tuple catches several types
         return None
-    else:
+    else:  # else: runs only if the try raised nothing
         return value          # only when no exception happened
-    finally:
+    finally:  # finally: always runs, like C#
         print("done", text)   # always
 
 print(to_int("42"), to_int("x"))
@@ -36,7 +36,7 @@ done x
 
 ```python
 class PaymentError(Exception):
-    def __init__(self, code, message):
+    def __init__(self, code, message):  # super().__init__ = base(message)
         super().__init__(message)
         self.code = code
 
@@ -44,7 +44,7 @@ try:
     try:
         {}["missing"]
     except KeyError as e:
-        raise PaymentError(402, "card declined") from e
+        raise PaymentError(402, "card declined") from e  # "from e" chains the original as __cause__
 except PaymentError as e:
     print(e.code, e, type(e.__cause__).__name__)
 ```
@@ -59,11 +59,11 @@ except PaymentError as e:
 ```python
 from contextlib import contextmanager
 
-@contextmanager
+@contextmanager  # turns a generator into a with-block (setup, yield, cleanup)
 def tag(name):
     print(f"<{name}>", end="")
     try:
-        yield
+        yield  # the with-body runs here
     finally:
         print(f"</{name}>", end="")
 
@@ -72,7 +72,7 @@ with tag("b"):
 print()
 
 class Timer:
-    def __enter__(self):
+    def __enter__(self):  # __enter__/__exit__ = IDisposable for with
         return self
     def __exit__(self, exc_type, exc, tb):
         print("exit", exc_type.__name__ if exc_type else None)

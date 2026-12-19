@@ -26,8 +26,8 @@ def fetch(n):
     return n * n
 
 start = time.perf_counter()
-with ThreadPoolExecutor(max_workers=10) as pool:
-    results = list(pool.map(fetch, range(10)))
+with ThreadPoolExecutor(max_workers=10) as pool:  # a pool of 10 threads
+    results = list(pool.map(fetch, range(10)))  # map runs fetch on every item, results in order
 print(results, time.perf_counter() - start < 0.4)
 ```
 ```output
@@ -44,17 +44,17 @@ Threads share memory, so unsynchronised updates can race. Use a `Lock`, or bette
 import threading
 
 total = 0
-lock = threading.Lock()
+lock = threading.Lock()  # only one thread can hold the lock at a time
 
 def add(n):
-    global total
-    for _ in range(1000):
-        with lock:
+    global total  # global: assign to the module-level total
+    for _ in range(1000):  # _ is a loop variable we don't use
+        with lock:  # with lock: acquires and releases, like lock (...) in C#
             total += 1
 
-threads = [threading.Thread(target=add, args=(i,)) for i in range(4)]
-for t in threads: t.start()
-for t in threads: t.join()
+threads = [threading.Thread(target=add, args=(i,)) for i in range(4)]  # args=(i,) is a one-item tuple (the comma matters)
+for t in threads: t.start()  # start() begins running the thread
+for t in threads: t.join()  # join() waits for it to finish
 print(total)
 ```
 ```output
@@ -73,7 +73,7 @@ def crunch(n):
 
 if __name__ == "__main__":                 # required: child processes re-import this file
     with ProcessPoolExecutor() as pool:
-        print(list(pool.map(crunch, [10**6] * 4)))
+        print(list(pool.map(crunch, [10**6] * 4)))  # 10**6 is 10 to the power 6; [x] * 4 is a list of four x
 ```
 
 Each process has its own interpreter and memory, so arguments and results are **pickled** and sent across. That costs time: use processes when each task is big. Always guard the entry point with `if __name__ == "__main__":`.

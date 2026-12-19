@@ -39,10 +39,10 @@ Older models, other providers or free-form prompts give you text that *contains*
 import json, re
 
 def extract_json(text):
-    m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)  # (?:json)? is a non-capturing group; re.S lets . match newlines
     if m:
         text = m.group(1)
-    starts = [i for i in (text.find("{"), text.find("[")) if i != -1]
+    starts = [i for i in (text.find("{"), text.find("[")) if i != -1]  # positions of the first { or [, skipping -1 (not found)
     if not starts:
         raise ValueError("no JSON found")
     obj, _ = json.JSONDecoder().raw_decode(text[min(starts):])    # parse one value, ignore what follows
@@ -72,9 +72,9 @@ def fake_model(messages):              # stands in for the API call
 
 def validate(d):
     errors = []
-    if d.get("label") not in {"billing", "shipping", "medical", "other"}:
+    if d.get("label") not in {"billing", "shipping", "medical", "other"}:  # a set literal: fast membership test
         errors.append("label must be one of billing, shipping, medical, other")
-    if not isinstance(d.get("confidence"), (int, float)) or not 0 <= d["confidence"] <= 1:
+    if not isinstance(d.get("confidence"), (int, float)) or not 0 <= d["confidence"] <= 1:  # 0 <= x <= 1 is a chained comparison
         errors.append("confidence must be a number from 0 to 1")
     return errors
 
@@ -89,7 +89,7 @@ def classify(ticket, attempts=3):
             errors = [f"invalid JSON: {e.msg}"]
         if not errors:
             return data, n
-        messages += [{"role": "assistant", "content": reply},
+        messages += [{"role": "assistant", "content": reply},  # += on a list appends both messages
                      {"role": "user", "content": "Fix these problems and reply with JSON only: " + "; ".join(errors)}]
     raise ValueError(errors)
 

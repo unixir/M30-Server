@@ -17,18 +17,18 @@ import hashlib, hmac, json
 SECRET = b"whsec_test_123"          # in real code: from the environment
 
 def sign(body: bytes, ts: int) -> str:
-    return hmac.new(SECRET, f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
+    return hmac.new(SECRET, f"{ts}.".encode() + body, hashlib.sha256).hexdigest()  # HMAC-SHA256 of "timestamp.body" with the shared secret
 
 def verify(body: bytes, ts: int, signature: str, now: int, tolerance=300) -> bool:
     if abs(now - ts) > tolerance:
         return False                                    # too old: probably a replay
-    return hmac.compare_digest(sign(body, ts), signature)
+    return hmac.compare_digest(sign(body, ts), signature)  # compare_digest compares in constant time (no timing leak)
 
 body = json.dumps({"id": "evt_1", "type": "order.paid"}).encode()
 ts = 1_700_000_000
 sig = sign(body, ts)
 print(len(sig), verify(body, ts, sig, now=ts + 10))
-print(verify(body.replace(b"paid", b"refunded"), ts, sig, now=ts + 10))
+print(verify(body.replace(b"paid", b"refunded"), ts, sig, now=ts + 10))  # body changed, so the signature no longer matches
 print(verify(body, ts, sig, now=ts + 3600))
 ```
 ```output
@@ -46,7 +46,7 @@ False
 Providers deliver **at least once**: on a timeout or a non-2xx answer they retry, sometimes hours later, and events can arrive out of order. Deduplicate by event id:
 
 ```python
-seen = set()
+seen = set()  # a set: fast "seen before?" lookup
 
 def handle(event):
     if event["id"] in seen:

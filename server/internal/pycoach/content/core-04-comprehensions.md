@@ -9,9 +9,9 @@ A comprehension builds a list, dict or set from another iterable in one expressi
 
 ```python
 nums = [1, 2, 3, 4, 5, 6]
-squares = [n * n for n in nums]
-evens = [n for n in nums if n % 2 == 0]
-labels = ["even" if n % 2 == 0 else "odd" for n in nums]
+squares = [n * n for n in nums]  # [expr for item in items] builds a new list
+evens = [n for n in nums if n % 2 == 0]  # the trailing if filters
+labels = ["even" if n % 2 == 0 else "odd" for n in nums]  # "a if cond else b" is the ternary operator
 print(squares, evens, labels[:2])
 ```
 ```output
@@ -22,9 +22,9 @@ Read it as: the expression, then `for`, then an optional `if`. The `if` after th
 
 ```python
 words = ["apple", "bob", "cat"]
-lengths = {w: len(w) for w in words}
-initials = {w[0] for w in words}
-pairs = [(x, y) for x in range(3) for y in range(x)]
+lengths = {w: len(w) for w in words}  # {key: value for ...} builds a dict
+initials = {w[0] for w in words}  # {expr for ...} builds a set
+pairs = [(x, y) for x in range(3) for y in range(x)]  # two for clauses = nested loops
 print(lengths, sorted(initials), pairs)
 ```
 ```output
@@ -34,8 +34,8 @@ print(lengths, sorted(initials), pairs)
 Square brackets build a list, braces with `key: value` a dict, braces with a single value a set. With **round brackets** you get a *generator expression*: lazy, no list in memory. Pass it straight to a function that consumes it:
 
 ```python
-total = sum(n * n for n in range(1_000_000))
-has_big = any(n > 999_990 for n in range(1_000_000))
+total = sum(n * n for n in range(1_000_000))  # no brackets = lazy generator, nothing is stored; 1_000_000 is just a readable number
+has_big = any(n > 999_990 for n in range(1_000_000))  # any() stops at the first True
 print(total, has_big)
 ```
 ```output

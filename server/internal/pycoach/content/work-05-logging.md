@@ -14,12 +14,12 @@ import sys
 logging.basicConfig(
     stream=sys.stdout,
     level=logging.INFO,
-    format="%(levelname)s %(name)s: %(message)s",
+    format="%(levelname)s %(name)s: %(message)s",  # layout of each log line
 )
 log = logging.getLogger("billing")       # one logger per module: getLogger(__name__)
 
 log.debug("hidden: below INFO")
-log.info("charging %s for %d cents", "ann", 1250)
+log.info("charging %s for %d cents", "ann", 1250)  # %s and %d are filled in lazily, no f-string needed
 log.warning("retrying")
 ```
 ```output

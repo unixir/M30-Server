@@ -33,10 +33,10 @@ def sse_events(lines):
     for line in lines:
         if line == "":                         # a blank line ends an event
             if data:
-                yield event, json.loads("\n".join(data))
+                yield event, json.loads("\n".join(data))  # yield: this function is a generator of (event, data) pairs
             event, data = None, []
         elif line.startswith("event:"):
-            event = line[6:].strip()
+            event = line[6:].strip()  # line[6:] = everything after "event:"
         elif line.startswith("data:"):
             data.append(line[5:].strip())
     if data:

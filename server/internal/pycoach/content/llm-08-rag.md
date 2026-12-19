@@ -29,10 +29,10 @@ df = Counter(w for text in DOCS.values() for w in set(words(text)))     # docume
 
 def vector(text):                       # rare words weigh more than common ones
     tf = Counter(words(text))
-    return {w: c * math.log((N + 1) / (df[w] + 1)) for w, c in tf.items() if w in df}
+    return {w: c * math.log((N + 1) / (df[w] + 1)) for w, c in tf.items() if w in df}  # dict comprehension; log() makes rare words weigh more
 
 def cosine(a, b):
-    dot = sum(a[w] * b.get(w, 0) for w in a)
+    dot = sum(a[w] * b.get(w, 0) for w in a)  # b.get(w, 0) is 0 when the word is missing
     na = math.sqrt(sum(v * v for v in a.values()))
     nb = math.sqrt(sum(v * v for v in b.values()))
     return dot / (na * nb) if na and nb else 0.0
@@ -41,14 +41,14 @@ INDEX = {name: vector(text) for name, text in DOCS.items()}
 
 def search(query, k=2):
     q = vector(query)
-    scored = sorted(((cosine(q, v), name) for name, v in INDEX.items()), reverse=True)
+    scored = sorted(((cosine(q, v), name) for name, v in INDEX.items()), reverse=True)  # tuples sort by their first item, the score
     return [(name, round(score, 2)) for score, name in scored[:k] if score > 0]
 
 print(search("how long do refunds take?"))
 print(search("how many days does express shipping take?"))
 
 def build_prompt(question, hits):
-    sources = "\n".join(f'<source id="{i}" file="{name}">\n{DOCS[name]}\n</source>' for i, (name, _) in enumerate(hits, 1))
+    sources = "\n".join(f'<source id="{i}" file="{name}">\n{DOCS[name]}\n</source>' for i, (name, _) in enumerate(hits, 1))  # enumerate(hits, 1) counts from 1; (name, _) ignores the score
     return ("Answer using only the sources below and cite them like [1]. "
             f"If they don't contain the answer, say so.\n\n{sources}\n\nQuestion: {question}")
 

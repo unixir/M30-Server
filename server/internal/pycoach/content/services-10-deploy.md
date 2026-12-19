@@ -18,17 +18,17 @@ class Settings:
     database_url: str
     port: int = 8000
     debug: bool = False
-    allowed_hosts: tuple[str, ...] = ("localhost",)
+    allowed_hosts: tuple[str, ...] = ("localhost",)  # tuple[str, ...] = a tuple of any length
 
-def load_settings(env=os.environ):
-    missing = [k for k in ("DATABASE_URL",) if not env.get(k)]
+def load_settings(env=os.environ):  # env=os.environ: a default argument, replaced in tests
+    missing = [k for k in ("DATABASE_URL",) if not env.get(k)]  # list comprehension: which required names are unset
     if missing:
         raise RuntimeError(f"missing settings: {', '.join(missing)}")
     return Settings(
         database_url=env["DATABASE_URL"],
         port=int(env.get("PORT", 8000)),
-        debug=env.get("DEBUG", "").lower() in ("1", "true", "yes"),
-        allowed_hosts=tuple(h.strip() for h in env.get("ALLOWED_HOSTS", "localhost").split(",")),
+        debug=env.get("DEBUG", "").lower() in ("1", "true", "yes"),  # x in (...) is true for any of these values
+        allowed_hosts=tuple(h.strip() for h in env.get("ALLOWED_HOSTS", "localhost").split(",")),  # tuple(generator): trim each name
     )
 
 print(load_settings({"DATABASE_URL": "postgresql://db/app", "PORT": "9000", "DEBUG": "true", "ALLOWED_HOSTS": "a.io, b.io"}))

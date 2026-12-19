@@ -13,7 +13,7 @@ import json
 raw = '{"id": 7, "tags": ["a", "b"], "meta": {"active": true, "score": null}}'
 doc = json.loads(raw)                    # str -> Python objects
 print(doc["meta"]["active"], doc["meta"]["score"], type(doc["tags"]))
-print(json.dumps(doc, sort_keys=True))
+print(json.dumps(doc, sort_keys=True))  # dumps: Python object -> JSON string
 ```
 ```output
 True None <class 'list'>
@@ -28,7 +28,7 @@ JSON maps to `dict`, `list`, `str`, `int`/`float`, `bool` and `None`. `loads`/`d
 import csv, io
 
 text = "name,age,city\nAnn,31,Mumbai\nBo,,Pune\n  Cy ,x,\n"
-rows = list(csv.DictReader(io.StringIO(text)))
+rows = list(csv.DictReader(io.StringIO(text)))  # DictReader: each row is a dict keyed by the header
 print(rows[1])
 
 clean = []
@@ -40,13 +40,13 @@ for r in rows:
         age = int(r["age"])
     except ValueError:
         age = None
-    clean.append({"name": name, "age": age, "city": r["city"] or None})
+    clean.append({"name": name, "age": age, "city": r["city"] or None})  # x or None: an empty string becomes None
 print(clean)
 
 out = io.StringIO()
 w = csv.DictWriter(out, fieldnames=["name", "age"], extrasaction="ignore")
 w.writeheader()
-w.writerows(clean)
+w.writerows(clean)  # writerows writes many rows at once
 print(out.getvalue().splitlines())
 ```
 ```output
@@ -64,8 +64,8 @@ print(out.getvalue().splitlines())
 
 ```python
 payload = {"user": {"profile": None}, "items": []}
-name = (payload.get("user") or {}).get("profile") or {}
-print(name.get("email", "n/a"), payload.get("items", [None])[:1])
+name = (payload.get("user") or {}).get("profile") or {}  # (x or {}) guards against None before .get
+print(name.get("email", "n/a"), payload.get("items", [None])[:1])  # get() with a default; [:1] is safe on an empty list
 ```
 ```output
 n/a []

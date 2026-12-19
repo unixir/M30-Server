@@ -17,7 +17,7 @@ msg = client.messages.create(
     system="You are a terse assistant for a logistics company.",
     messages=[{"role": "user", "content": "Summarise: parcel 42 left Pune at 09:10, due Goa tomorrow."}],
 )
-print(next(b.text for b in msg.content if b.type == "text"))
+print(next(b.text for b in msg.content if b.type == "text"))  # next(generator) = the first matching block
 print(msg.stop_reason, msg.usage.input_tokens, msg.usage.output_tokens)
 ```
 
@@ -33,7 +33,7 @@ The model remembers nothing between calls. A chat works by resending the whole c
 def fake_model(system, messages):                   # stands in for client.messages.create
     last = messages[-1]["content"]
     reply = f"You said {len(last.split())} words."
-    words = sum(len(m["content"].split()) for m in messages) + len(system.split())
+    words = sum(len(m["content"].split()) for m in messages) + len(system.split())  # sum() over a generator of word counts
     return {
         "role": "assistant",
         "content": [{"type": "text", "text": reply}],
@@ -73,7 +73,7 @@ def handle(resp):
             return resp["text"] + " [truncated: raise max_tokens or ask for less]"
         case "tool_use":
             return "run the tool and send the result back"
-        case other:
+        case other:  # case other: binds whatever is left
             return f"unexpected stop: {other}"
 
 for r in [{"stop_reason": "end_turn", "text": "Done."},

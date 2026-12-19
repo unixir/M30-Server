@@ -22,11 +22,11 @@ PATTERNS = {
 def redact(text):
     found = {}
     for label, rx in PATTERNS.items():
-        def sub(m, label=label):
-            found.setdefault(m.group(), f"[{label}_{len(found) + 1}]")
+        def sub(m, label=label):  # label=label freezes the loop variable (a default argument)
+            found.setdefault(m.group(), f"[{label}_{len(found) + 1}]")  # setdefault: set only if the key is absent
             return found[m.group()]
-        text = rx.sub(sub, text)
-    return text, {placeholder: real for real, placeholder in found.items()}
+        text = rx.sub(sub, text)  # rx.sub(function, text): the function builds each replacement
+    return text, {placeholder: real for real, placeholder in found.items()}  # dict comprehension, swapped: placeholder -> real value
 
 safe, mapping = redact("Mail ann@x.io or call +91 98200 12345; cc ann@x.io")
 print(safe)
@@ -62,7 +62,7 @@ def gate(tool, args, approve):
 
 approve = lambda tool, args: tool == "refund" and args["amount"] <= 50     # a human, or a policy
 for call in [("get_order", {"id": "A1"}), ("refund", {"amount": 20}), ("refund", {"amount": 900}), ("delete_db", {})]:
-    print(call[0], "->", gate(*call, approve))
+    print(call[0], "->", gate(*call, approve))  # *call unpacks the tuple into arguments
 ```
 ```output
 get_order -> run

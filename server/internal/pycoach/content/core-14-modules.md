@@ -10,7 +10,7 @@ Every `.py` file is a **module**; a folder of modules is a **package**. `import`
 ```python
 import math
 from collections import Counter
-from os import path as p
+from os import path as p  # "as" renames on import, like a using alias
 import json as j
 
 print(math.sqrt(16), Counter("aab")["a"], p.basename("/a/b.txt"), j.dumps({"a": 1}))
@@ -46,7 +46,7 @@ Code at the top of a module runs on import. To make a file both importable and r
 def main():
     print("running as a script")
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # true only when run directly, not when imported
     main()
 ```
 ```output

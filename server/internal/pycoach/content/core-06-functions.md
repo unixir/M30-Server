@@ -8,9 +8,9 @@ minutes: 8
 Functions are objects: you can pass them, store them and return them. `def` defines one; there is no overloading, one name is one function.
 
 ```python
-def greet(name, greeting="Hello", *, shout=False):
+def greet(name, greeting="Hello", *, shout=False):  # after the bare *, shout can only be passed by name
     text = f"{greeting}, {name}"
-    return text.upper() if shout else text
+    return text.upper() if shout else text  # ternary: x if cond else y
 
 print(greet("Ann"), greet("Bo", "Hi"), greet("Cy", shout=True))
 ```
@@ -23,13 +23,13 @@ Arguments can be passed by position or by name. A bare `*` makes everything afte
 ## *args and **kwargs
 
 ```python
-def log(level, *parts, **fields):
+def log(level, *parts, **fields):  # *parts collects extra positional args (a tuple), **fields extra named args (a dict)
     print(level, parts, fields)
 
 log("INFO", "started", "ok", user="ann", retries=3)
 nums = [1, 2, 3]
 opts = {"sep": "-"}
-print(*nums, **opts)
+print(*nums, **opts)  # * spreads a list into arguments, ** spreads a dict into named arguments
 ```
 ```output
 INFO ('started', 'ok') {'user': 'ann', 'retries': 3}
@@ -43,12 +43,12 @@ INFO ('started', 'ok') {'user': 'ann', 'retries': 3}
 Default values are evaluated **once**, when `def` runs, not per call.
 
 ```python
-def add_bad(x, items=[]):
+def add_bad(x, items=[]):  # the default list is created once and shared by every call!
     items.append(x)
     return items
 
 def add_good(x, items=None):
-    items = [] if items is None else items
+    items = [] if items is None else items  # None as a sentinel, then make a fresh list
     items.append(x)
     return items
 
@@ -84,9 +84,9 @@ print(things, n)
 
 ```python
 people = [("Ann", 31), ("Bo", 25), ("Cy", 40)]
-print(sorted(people, key=lambda p: p[1])[0], max(people, key=lambda p: p[1]))
-apply = lambda f, x: f(x)
-print(apply(str.upper, "abc"))
+print(sorted(people, key=lambda p: p[1])[0], max(people, key=lambda p: p[1]))  # key= says what to sort or compare by; lambda p: p[1] is a tiny inline function
+apply = lambda f, x: f(x)  # lambda args: expression
+print(apply(str.upper, "abc"))  # str.upper is the method used as a plain function
 ```
 ```output
 ('Bo', 25) ('Cy', 40)
