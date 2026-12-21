@@ -99,8 +99,9 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 		s.Chats.routes(mux, admin)
 	}
 	if s.Improve != nil {
+		s.Improve.US1, s.Improve.Mini, s.Improve.MiniKey = s.Upstream, s.Mini, s.MiniKey
 		mux.Handle("GET /api/localai/improve", admin(http.HandlerFunc(s.Improve.status)))
-		mux.Handle("POST /api/localai/improve", admin(s.Improve.start(s.Upstream)))
+		mux.Handle("POST /api/localai/improve", admin(s.Improve.start()))
 	}
 	mux.Handle("GET /api/localai/info", admin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]string{"pc": s.PC})
@@ -110,8 +111,37 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 // Model is the name the apps' settings use for UniSense-1, the LLM on the owner's PC.
 const Model = "us-1"
 
+// MiniModel is the name the apps' settings use for US-1 Mini, the small LLM on this phone.
+const MiniModel = Model + "-mini"
+
+// Endpoint is one local model server: US-1 on the PC (Name Model) or US-1 Mini on this phone (Name MiniModel, with a key).
+type Endpoint struct{ Name, Base, Key string }
+
+// Pick returns the endpoint an app setting ("us-1" or "us-1-mini") names. ok is false for anything else.
+func Pick(name, us1, mini, miniKey string) (Endpoint, bool) {
+	switch name {
+	case Model:
+		return Endpoint{Model, us1, ""}, true
+	case MiniModel:
+		return Endpoint{MiniModel, mini, miniKey}, true
+	}
+	return Endpoint{}, false
+}
+
+// Suffix ends the names of this model's own files (its learned instructions, its work log): "" for US-1.
+func (e Endpoint) Suffix() string {
+	if e.Name == MiniModel {
+		return "-mini"
+	}
+	return ""
+}
+
+func (e Endpoint) Up(ctx context.Context) bool { return upWith(ctx, e.Base, e.Key) }
+
 // Up says whether UniSense-1 at base is loaded and answering.
-func Up(ctx context.Context, base string) bool {
+func Up(ctx context.Context, base string) bool { return upWith(ctx, base, "") }
+
+func upWith(ctx context.Context, base, key string) bool {
 	if base == "" {
 		return false
 	}
@@ -120,6 +150,9 @@ func Up(ctx context.Context, base string) bool {
 	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(base, "/")+"/health", nil)
 	if err != nil {
 		return false
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -133,6 +166,12 @@ func Up(ctx context.Context, base string) bool {
 // imgs are data: URLs. It has no tools (no web search), so the prompt must hold everything it needs.
 // maxTokens caps the answer (0 = no cap).
 func Ask(ctx context.Context, base, system, prompt string, imgs []string, maxTokens int) (string, int, int, error) {
+	return Endpoint{Model, base, ""}.Ask(ctx, system, prompt, imgs, maxTokens)
+}
+
+// Ask is Ask on this endpoint; the tokens are counted under its model name.
+func (e Endpoint) Ask(ctx context.Context, system, prompt string, imgs []string, maxTokens int) (string, int, int, error) {
+	base := e.Base
 	var content any = prompt
 	if len(imgs) > 0 {
 		parts := []map[string]any{{"type": "text", "text": prompt}}
@@ -151,6 +190,9 @@ func Ask(ctx context.Context, base, system, prompt string, imgs []string, maxTok
 		return "", 0, 0, err
 	}
 	hr.Header.Set("Content-Type", "application/json")
+	if e.Key != "" {
+		hr.Header.Set("Authorization", "Bearer "+e.Key)
+	}
 	res, err := http.DefaultClient.Do(hr)
 	if err != nil {
 		return "", 0, 0, fmt.Errorf("us-1: %v", err)
@@ -172,7 +214,7 @@ func Ask(ctx context.Context, base, system, prompt string, imgs []string, maxTok
 	if res.StatusCode != 200 || len(r.Choices) == 0 {
 		return "", 0, 0, fmt.Errorf("us-1: HTTP %d: %s", res.StatusCode, r.Error.Message)
 	}
-	usage.Add(Model, r.Usage.In, r.Usage.Out)
+	usage.Add(e.Name, r.Usage.In, r.Usage.Out)
 	return r.Choices[0].Message.Content, r.Usage.In, r.Usage.Out, nil
 }
 

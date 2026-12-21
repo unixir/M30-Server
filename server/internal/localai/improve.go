@@ -108,7 +108,13 @@ type Improver struct {
 	Samples   map[string]string // app -> its samples file (tasks Claude answered: the reference)
 	Work      map[string]string // app -> its work file (tasks US-1 answered for real: reviewed by Claude)
 	JobsGuide string            // text file the job hunter daemon reads its learned instructions from
+	MiniWork  map[string]string // US-1 Mini's own work files (the chat page logs its answers there)
 	Claude    func(ctx context.Context, system, prompt string) (string, int, int, error)
+
+	US1, Mini, MiniKey string // where the models are; set by Routes. Empty = that model isn't there
+
+	upMu sync.Mutex
+	up   map[string]upAt
 
 	mu      sync.Mutex
 	running bool
@@ -120,15 +126,84 @@ const (
 	maxReview = 24 // US-1 tasks reviewed per press, oldest first; the rest wait for the next press
 )
 
+// model is one local LLM that Improve works on. Each has its own instructions (guide), history and work log;
+// Claude's example tasks are shared, since they are just tasks with good answers.
+type model struct {
+	id, label, suffix string // suffix of its files: guide<suffix>.json, history<suffix>.json
+	name              string // the app setting that picks it: Model or MiniModel
+	base, key         string
+	work              map[string]string
+	rounds, maxTests  int // Mini is slow (a few tokens a second), so it tries fewer guides on fewer tests
+	promptCut, maxTok int
+}
+
+func (m *Improver) us1(base string) model {
+	return model{id: "us1", label: "US-1", name: Model, base: base, work: m.Work, rounds: rounds, maxTests: 1 << 20, promptCut: 30000, maxTok: 1500}
+}
+
+func (m *Improver) mini() model {
+	return model{id: "mini", label: "US-1 Mini", suffix: "-mini", name: MiniModel, base: m.Mini, key: m.MiniKey, work: m.MiniWork, rounds: 2, maxTests: 3, promptCut: 6000, maxTok: 700}
+}
+
+// models are the ones configured here, whether or not they are reachable now.
+func (m *Improver) models() []model {
+	var out []model
+	if m.US1 != "" {
+		out = append(out, m.us1(m.US1))
+	}
+	if m.Mini != "" {
+		out = append(out, m.mini())
+	}
+	return out
+}
+
+type upAt struct {
+	ok bool
+	at time.Time
+}
+
+// online says if the model answers its health check, remembered for 10 s so the page's polling doesn't hammer it.
+func (m *Improver) online(ctx context.Context, d model) bool {
+	m.upMu.Lock()
+	c, ok := m.up[d.id]
+	m.upMu.Unlock()
+	if ok && time.Since(c.at) < 10*time.Second {
+		return c.ok
+	}
+	up := d.ep().Up(ctx)
+	m.upMu.Lock()
+	if m.up == nil {
+		m.up = map[string]upAt{}
+	}
+	m.up[d.id] = upAt{up, time.Now()}
+	m.upMu.Unlock()
+	return up
+}
+
+func (d model) ep() Endpoint { return Endpoint{d.name, d.base, d.key} }
+
+func guideFile(dir string, d model) string { return filepath.Join(dir, "guide"+d.suffix+".json") }
+
+// LoadGuideFor is LoadGuide for the model whose files end in suffix ("" = US-1, "-mini").
+func LoadGuideFor(dir, suffix string) Guide {
+	g := Guide{}
+	if b, err := os.ReadFile(filepath.Join(dir, "guide"+suffix+".json")); err == nil {
+		_ = json.Unmarshal(b, &g)
+	}
+	return g
+}
+
 func (m *Improver) set(step string) {
 	m.mu.Lock()
 	m.step = step
 	m.mu.Unlock()
 }
 
-func (m *Improver) history() []Run {
+func (m *Improver) history() []Run { return m.historyOf(model{}) }
+
+func (m *Improver) historyOf(d model) []Run {
 	h := []Run{} // never null in JSON: the page reads it as a list
-	if b, err := os.ReadFile(filepath.Join(m.Dir, "history.json")); err == nil {
+	if b, err := os.ReadFile(filepath.Join(m.Dir, "history"+d.suffix+".json")); err == nil {
 		_ = json.Unmarshal(b, &h)
 	}
 	return h
@@ -148,9 +223,9 @@ func readSamples(files map[string]string) map[string][]Sample {
 func (m *Improver) samples() map[string][]Sample { return readSamples(m.Samples) }
 
 // since is when the last review ended: US-1's tasks after it are new.
-func (m *Improver) since() time.Time {
+func (m *Improver) since(d model) time.Time {
 	var t time.Time
-	for _, r := range m.history() {
+	for _, r := range m.historyOf(d) {
 		if r.UpTo.After(t) {
 			t = r.UpTo
 		}
@@ -159,10 +234,12 @@ func (m *Improver) since() time.Time {
 }
 
 // newWork is US-1's tasks since the last review, per app, oldest first.
-func (m *Improver) newWork() map[string][]Sample {
-	since := m.since()
+func (m *Improver) newWork() map[string][]Sample { return m.newWorkOf(m.us1("")) }
+
+func (m *Improver) newWorkOf(d model) map[string][]Sample {
+	since := m.since(d)
 	out := map[string][]Sample{}
-	for app, list := range readSamples(m.Work) {
+	for app, list := range readSamples(d.work) {
 		for _, s := range list {
 			if s.At.After(since) {
 				out[app] = append(out[app], s)
@@ -175,28 +252,67 @@ func (m *Improver) newWork() map[string][]Sample {
 	return out
 }
 
-func (m *Improver) status(w http.ResponseWriter, _ *http.Request) {
+func (m *Improver) status(w http.ResponseWriter, r *http.Request) {
+	ctx := context.Background()
+	if r != nil {
+		ctx = r.Context()
+	}
 	m.mu.Lock()
 	running, step := m.running, m.step
 	m.mu.Unlock()
-	n, fresh := map[string]int{}, map[string]int{}
+	n := map[string]int{}
 	for app, list := range m.samples() {
 		n[app] = len(list)
 	}
-	for app, list := range m.newWork() {
-		fresh[app] = len(list)
+	fresh := func(d model) map[string]int {
+		f := map[string]int{}
+		for app, list := range m.newWorkOf(d) {
+			f[app] = len(list)
+		}
+		return f
 	}
-	httpx.JSON(w, 200, map[string]any{"running": running, "step": step, "history": m.history(), "samples": n, "new": fresh, "guide": LoadGuide(m.Dir)})
+	us1 := m.us1(m.US1)
+	type one struct {
+		ID      string         `json:"id"`
+		Label   string         `json:"label"`
+		Online  bool           `json:"online"`
+		History []Run          `json:"history"`
+		New     map[string]int `json:"new"`
+		Guide   Guide          `json:"guide"`
+	}
+	models := []one{}
+	for _, d := range m.models() {
+		models = append(models, one{d.id, d.label, m.online(ctx, d), m.historyOf(d), fresh(d), LoadGuideFor(m.Dir, d.suffix)})
+	}
+	// the top-level fields are US-1's, as before; "models" has every model
+	httpx.JSON(w, 200, map[string]any{"running": running, "step": step, "history": m.history(), "samples": n, "new": fresh(us1), "guide": LoadGuide(m.Dir), "models": models})
 }
 
-func (m *Improver) start(base string) http.HandlerFunc {
+// start improves every model that is reachable now and has something to learn from, one after another.
+func (m *Improver) start() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if len(m.samples()) == 0 && len(m.newWork()) == 0 {
-			httpx.Error(w, 400, "Nothing to learn from yet: US-1 hasn't done anything new since the last Improve")
+		var in struct{ Model string }
+		_ = json.NewDecoder(r.Body).Decode(&in) // the body is optional: empty = every available model
+		var todo []model
+		reachable := 0
+		for _, d := range m.models() {
+			if in.Model != "" && in.Model != d.id {
+				continue
+			}
+			if !m.online(r.Context(), d) {
+				continue
+			}
+			reachable++
+			if len(m.samples()) > 0 || len(m.newWorkOf(d)) > 0 {
+				todo = append(todo, d)
+			}
+		}
+		if reachable == 0 {
+			httpx.Error(w, http.StatusConflict, "None of your models is reachable: UniSense-1 needs your PC on and started, US-1 Mini needs to be switched on in Settings")
 			return
 		}
-		if !Up(r.Context(), base) {
-			httpx.Error(w, http.StatusConflict, "UniSense-1 is offline: start it on your PC first")
+		if len(todo) == 0 {
+			httpx.Error(w, 400, "Nothing to learn from yet: your models haven't done anything new since the last Improve")
 			return
 		}
 		m.mu.Lock()
@@ -207,9 +323,20 @@ func (m *Improver) start(base string) http.HandlerFunc {
 		}
 		m.running, m.step = true, "Starting"
 		m.mu.Unlock()
-		go m.run(base)
+		go func() {
+			for _, d := range todo {
+				m.runModel(d)
+			}
+			m.finish()
+		}()
 		w.WriteHeader(http.StatusAccepted)
 	}
+}
+
+func (m *Improver) finish() {
+	m.mu.Lock()
+	m.running, m.step = false, ""
+	m.mu.Unlock()
 }
 
 type graded struct {
@@ -235,21 +362,23 @@ type test struct {
 // plus the newest reviewed task of each app) with the candidate guide, and one Claude call scores those answers and
 // writes the next candidate. The best-scoring guide is kept.
 func (m *Improver) run(base string) {
+	m.runModel(m.us1(base))
+	m.finish()
+}
+
+func (m *Improver) runModel(d model) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Hour)
 	defer cancel()
 	rec := Run{At: time.Now(), Before: -1, After: -1}
 	defer func() {
-		h := append(m.history(), rec)
+		h := append(m.historyOf(d), rec)
 		if len(h) > 30 {
 			h = h[len(h)-30:]
 		}
-		_ = writeJSON(filepath.Join(m.Dir, "history.json"), h)
-		m.mu.Lock()
-		m.running, m.step = false, ""
-		m.mu.Unlock()
-		log.Printf("us-1 improve: reviewed %d, before %.1f, after %.1f, kept %v, %d Claude tokens %s", rec.Reviewed, rec.Before, rec.After, rec.Kept, rec.Tokens, rec.Error)
+		_ = writeJSON(filepath.Join(m.Dir, "history"+d.suffix+".json"), h)
+		log.Printf("%s improve: reviewed %d, before %.1f, after %.1f, kept %v, %d Claude tokens %s", d.label, rec.Reviewed, rec.Before, rec.After, rec.Kept, rec.Tokens, rec.Error)
 	}()
-	samples, work := m.samples(), m.newWork()
+	samples, work := m.samples(), m.newWorkOf(d)
 	var review []test // oldest first across apps, capped
 	for app, list := range work {
 		for _, s := range list {
@@ -263,6 +392,14 @@ func (m *Improver) run(base string) {
 		for _, s := range samples[app] {
 			tests = append(tests, test{app: app, s: s, ref: true})
 		}
+	}
+	if len(tests) > d.maxTests { // a slow model: the newest of each app first
+		var few []test
+		for i := len(tests) - 1; i >= 0 && len(few) < d.maxTests; i-- {
+			few = append(few, tests[i])
+		}
+		slices.Reverse(few)
+		tests = few
 	}
 	appSet := map[string]bool{}
 	for _, t := range tests {
@@ -286,15 +423,15 @@ func (m *Improver) run(base string) {
 		reviewText.WriteString("\n\n##### PART 2: tests, answered again just now with the current extra instructions (score these)\n")
 	}
 
-	start := LoadGuide(m.Dir)
+	start := LoadGuideFor(m.Dir, d.suffix)
 	cand, best := start, start
-	for round := 1; round <= rounds; round++ {
+	for round := 1; round <= d.rounds; round++ {
 		var cases strings.Builder
 		for i, t := range tests {
-			m.set(fmt.Sprintf("Round %d of %d: US-1 answering test %d of %d (%s)", round, rounds, i+1, len(tests), t.app))
-			a, _, _, err := Ask(ctx, base, WithGuide(t.s.System, cand[t.app]), clip(t.s.Prompt, 30000), nil, 1500)
+			m.set(fmt.Sprintf("%s, round %d of %d: answering test %d of %d (%s)", d.label, round, d.rounds, i+1, len(tests), t.app))
+			a, _, _, err := d.ep().Ask(ctx, WithGuide(clip(t.s.System, d.promptCut), cand[t.app]), clip(t.s.Prompt, d.promptCut), nil, d.maxTok)
 			if err != nil {
-				rec.Error = "UniSense-1 stopped answering: " + err.Error()
+				rec.Error = d.label + " stopped answering: " + err.Error()
 				return
 			}
 			ref := "--- Claude's reference answer\n" + clip(t.s.Answer, 4000)
@@ -304,16 +441,16 @@ func (m *Improver) run(base string) {
 			fmt.Fprintf(&cases, "\n=== Test %d, app %q\n--- Task (system prompt)\n%s\n--- Task (message, may be cut)\n%s\n%s\n--- US-1's answer\n%s\n",
 				i+1, t.app, clip(t.s.System, 3000), clip(t.s.Prompt, 6000), ref, clip(a, 4000))
 		}
-		m.set(fmt.Sprintf("Round %d of %d: Claude grading", round, rounds))
+		m.set(fmt.Sprintf("%s, round %d of %d: Claude grading", d.label, round, d.rounds))
 		if round == 1 && len(review) > 0 {
-			m.set(fmt.Sprintf("Round 1 of %d: Claude reviewing %d of US-1's tasks and grading", rounds, len(review)))
+			m.set(fmt.Sprintf("%s, round 1 of %d: Claude reviewing %d of its tasks and grading", d.label, d.rounds, len(review)))
 		}
 		cur, _ := json.Marshal(cand)
 		extra := ""
 		if round == 1 {
 			extra = reviewText.String()
 		}
-		ans, in, out, err := m.Claude(ctx, graderSystem, fmt.Sprintf("Apps: %s\nCurrent extra instructions (JSON, empty = none yet): %s%s\n%s", strings.Join(apps, ", "), cur, extra, cases.String()))
+		ans, in, out, err := m.Claude(ctx, graderFor(d), fmt.Sprintf("Apps: %s\nCurrent extra instructions (JSON, empty = none yet): %s%s\n%s", strings.Join(apps, ", "), cur, extra, cases.String()))
 		rec.Tokens += in + out
 		if err != nil {
 			rec.Error = err.Error()
@@ -345,15 +482,24 @@ func (m *Improver) run(base string) {
 	if rec.After > rec.Before && !maps.Equal(best, start) {
 		merged := maps.Clone(start) // apps not tested this time keep what they had
 		maps.Copy(merged, best)
-		if err := writeJSON(filepath.Join(m.Dir, "guide.json"), merged); err != nil {
+		if err := writeJSON(guideFile(m.Dir, d), merged); err != nil {
 			rec.Error = err.Error()
 			return
 		}
 		rec.Kept = true
-		if m.JobsGuide != "" && appSet["jobs"] {
+		if d.suffix == "" && m.JobsGuide != "" && appSet["jobs"] { // the job hunter daemon uses US-1
 			_ = os.WriteFile(m.JobsGuide, []byte(merged["jobs"]), 0o644)
 		}
 	}
+}
+
+// graderFor is the grader's instructions, told which model it is improving.
+func graderFor(d model) string {
+	if d.id != "mini" {
+		return graderSystem
+	}
+	g := strings.Replace(graderSystem, "UniSense-1 (US-1), a small local LLM (Qwen4-35B-A3B at 3-bit, no web access)", "US-1 Mini, a tiny 2-billion-parameter local LLM (Qwen3.5-2B at 4-bit, 8K memory, no web access) that runs on the owner's phone and answers the owner's chat", 1)
+	return strings.Replace(g, "At most 200 words per app.", "At most 100 words per app, in plain short sentences a 2B model can follow.", 1)
 }
 
 func firstLine(s string) string {

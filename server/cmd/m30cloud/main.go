@@ -112,17 +112,18 @@ func main() {
 	(&jobhunter.Service{Dir: os.Getenv("M30_JOBHUNTER_DIR"), US1: os.Getenv("M30_LOCALAI_URL")}).Routes(mux, au.Require) // admin panel for the job hunter daemon, off if unset
 	tm.Routes(mux, noGuest)
 	us1Dir, jhDir := filepath.Join(data, "us1"), os.Getenv("M30_JOBHUNTER_DIR")
-	st := &stocks.Service{DB: db, Work: filepath.Join(data, "stocks-work"), JobHunterDir: jhDir, US1: os.Getenv("M30_LOCALAI_URL"), US1Dir: us1Dir} // admin-only stock analyst
+	st := &stocks.Service{DB: db, Work: filepath.Join(data, "stocks-work"), JobHunterDir: jhDir, US1: os.Getenv("M30_LOCALAI_URL"), US1Dir: us1Dir, Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY")} // admin-only stock analyst
 	st.Routes(mux, au.Require)
 	// UniSense-1 (US-1): chat with the LLM on the owner's PC, relayed over the home Wi-Fi (admin-only, off if unset).
 	// Improve has Claude review what US-1 did for each app since last time, grade it and rewrite its instructions.
 	// Career coach: a study plan, 10 daily questions and a chat for moving into a full-stack .NET job (admin-only).
-	cr := &career.Service{Dir: filepath.Join(data, "career"), US1: os.Getenv("M30_LOCALAI_URL"), US1Dir: us1Dir, Claude: st.AskClaude,
+	cr := &career.Service{Dir: filepath.Join(data, "career"), US1: os.Getenv("M30_LOCALAI_URL"), US1Dir: us1Dir, Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Claude: st.AskClaude,
 		ToolDir: env("M30_TOOLS_DIR", filepath.Join(data, "tools"))} // the phone: /var/lib/m30cloud (m30-start)
 	cr.Routes(mux, au.Require)
 	(&pycoach.Service{Dir: filepath.Join(data, "pycoach")}).Routes(mux, au.Require) // the Python course (admin-only)
 	imp := &localai.Improver{Dir: us1Dir, Samples: map[string]string{"stocks": filepath.Join(us1Dir, "samples-stocks.json")}, Claude: st.AskClaude,
-		Work: map[string]string{"stocks": filepath.Join(us1Dir, "work-stocks.json"), "career": filepath.Join(us1Dir, "work-career.json"), "chat": filepath.Join(us1Dir, "work-chat.json")}}
+		Work:     map[string]string{"stocks": filepath.Join(us1Dir, "work-stocks.json"), "career": filepath.Join(us1Dir, "work-career.json"), "chat": filepath.Join(us1Dir, "work-chat.json")},
+		MiniWork: map[string]string{"stocks": filepath.Join(us1Dir, "work-stocks-mini.json"), "career": filepath.Join(us1Dir, "work-career-mini.json"), "chat": filepath.Join(us1Dir, "work-chat-mini.json")}}
 	if jhDir != "" { // the job hunter daemon keeps its examples and reads its instructions in its own folder
 		imp.Samples["jobs"], imp.JobsGuide = filepath.Join(jhDir, "us1-samples.json"), filepath.Join(jhDir, "us1-guide.txt")
 		imp.Work["jobs"] = filepath.Join(jhDir, "us1-work.json")
@@ -138,7 +139,7 @@ func main() {
 		Claude: func() (string, string, error) { return stocks.ClaudeCLI(jhDir) }}
 	// shortcut: Claude only for now (the owner's choice); code.Model takes the local models (US-1, US-1 Code, Mini) when wanted.
 	cs.Routes(mux, au.Require)
-	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Power: miniPower, Improve: imp, Chats: &localai.Chats{Dir: filepath.Join(us1Dir, "chats"), Work: imp.Work["chat"]}}).Routes(mux, au.Require)
+	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Power: miniPower, Improve: imp, Chats: &localai.Chats{Dir: filepath.Join(us1Dir, "chats"), Work: imp.Work["chat"], MiniWork: imp.MiniWork["chat"]}}).Routes(mux, au.Require)
 	si.Routes(mux, noGuest)
 	usage.Open(filepath.Join(data, "usage.json")) // AI tokens per day and model, shown in Settings
 	usage.Routes(mux, au.Require, jhDir)

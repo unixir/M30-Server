@@ -20,9 +20,10 @@ import (
 // Chats keeps the UniSense-1 chats on this server, so every device the owner uses sees the same ones: one JSON
 // file per chat, in a folder per user. The page owns the chat's shape; the server only needs its id and title.
 type Chats struct {
-	Dir  string
-	Work string // US-1's chat answers are logged here for Improve to review ("" = not logged)
-	mu   sync.Mutex
+	Dir      string
+	Work     string // US-1's chat answers are logged here for Improve to review ("" = not logged)
+	MiniWork string // the same for US-1 Mini's answers
+	mu       sync.Mutex
 }
 
 // ChatMeta is a chat as the list shows it; At is when it last changed, which tells other devices to reload it.
@@ -148,22 +149,23 @@ func (c *Chats) del(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-// logAnswer records a chat's newest US-1 answer (from the PC model, not Mini) with the messages before it, once.
+// logAnswer records a chat's newest answer from either model (US-1 on the PC, or Mini in its own file) with the messages before it, once.
 // The page saves after each finished reply, so the last message is the new answer.
 func (c *Chats) logAnswer(raw json.RawMessage) {
-	if c.Work == "" {
-		return
-	}
 	var msgs []struct{ Role, Content, By string }
 	if json.Unmarshal(raw, &msgs) != nil || len(msgs) < 2 {
 		return
 	}
 	last := msgs[len(msgs)-1]
-	if last.Role != "assistant" || last.By != "pc" || strings.TrimSpace(last.Content) == "" {
+	file := c.Work
+	if last.By == "mini" {
+		file = c.MiniWork
+	}
+	if file == "" || last.Role != "assistant" || (last.By != "pc" && last.By != "mini") || strings.TrimSpace(last.Content) == "" {
 		return
 	}
 	var done []Sample
-	if b, err := os.ReadFile(c.Work); err == nil && json.Unmarshal(b, &done) == nil {
+	if b, err := os.ReadFile(file); err == nil && json.Unmarshal(b, &done) == nil {
 		for _, s := range done {
 			if s.Answer == last.Content {
 				return // saved again (renamed, synced): logged already
@@ -178,5 +180,5 @@ func (c *Chats) logAnswer(raw json.RawMessage) {
 		}
 		fmt.Fprintf(&p, "%s: %s\n\n", who, clip(m.Content, 2000))
 	}
-	AddWork(c.Work, Sample{Prompt: strings.TrimSpace(p.String()), Answer: last.Content})
+	AddWork(file, Sample{Prompt: strings.TrimSpace(p.String()), Answer: last.Content})
 }

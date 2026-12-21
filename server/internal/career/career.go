@@ -32,12 +32,13 @@ const (
 )
 
 type Service struct {
-	Dir        string // state.json lives here
-	ResumeFile string // the job hunter's resume.json: what the owner already knows ("" = none)
-	US1        string // UniSense-1 on the owner's PC, used when picked and up
-	US1Dir     string // US-1's learned instructions, and its work log that Improve has Claude review
-	Claude     func(ctx context.Context, system, prompt string) (string, int, int, error)
-	ToolDir    string // the C# tool is unpacked here: readable by the sandbox user, writable only by root
+	Dir           string // state.json lives here
+	ResumeFile    string // the job hunter's resume.json: what the owner already knows ("" = none)
+	US1           string // UniSense-1 on the owner's PC, used when picked and up
+	Mini, MiniKey string // US-1 Mini on this phone, used when picked and up
+	US1Dir        string // US-1's learned instructions, and its work log that Improve has Claude review
+	Claude        func(ctx context.Context, system, prompt string) (string, int, int, error)
+	ToolDir       string // the C# tool is unpacked here: readable by the sandbox user, writable only by root
 
 	mu      sync.Mutex // guards state.json and the fields below
 	busy    string     // what the AI is doing in the background, shown on the page
@@ -253,12 +254,17 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Target = strings.TrimSpace(in.Target)
-	if in.Target == "" || len(in.Target) > 200 || (in.AI != "" && in.AI != localai.Model) {
-		httpx.Error(w, 400, "give a target role (up to 200 characters) and an AI of \"\" or \"us-1\"")
+	ep, local := localai.Pick(in.AI, s.US1, s.Mini, s.MiniKey)
+	if in.Target == "" || len(in.Target) > 200 || (in.AI != "" && !local) {
+		httpx.Error(w, 400, "give a target role (up to 200 characters) and an AI of \"\", \"us-1\" or \"us-1-mini\"")
 		return
 	}
-	if in.AI == localai.Model && !localai.Up(r.Context(), s.US1) {
-		httpx.Error(w, 409, "UniSense-1 is offline: start it on your PC first")
+	if local && !ep.Up(r.Context()) {
+		if in.AI == localai.MiniModel {
+			httpx.Error(w, 409, "US-1 Mini is not running: switch it on in Settings first")
+		} else {
+			httpx.Error(w, 409, "UniSense-1 is offline: start it on your PC first")
+		}
 		return
 	}
 	if _, err := s.update(func(st *State) error { st.Target, st.AI = in.Target, in.AI; return nil }); err != nil {
@@ -395,13 +401,13 @@ func (s *Service) answer(w http.ResponseWriter, r *http.Request) {
 // ---------- the AI ----------
 
 func (s *Service) askAI(ctx context.Context, ai, system, prompt string) (string, error) {
-	if ai == localai.Model && localai.Up(ctx, s.US1) {
+	if ep, local := localai.Pick(ai, s.US1, s.Mini, s.MiniKey); local && ep.Up(ctx) {
 		if s.US1Dir != "" {
-			system = localai.WithGuide(system, localai.LoadGuide(s.US1Dir)["career"])
+			system = localai.WithGuide(system, localai.LoadGuideFor(s.US1Dir, ep.Suffix())["career"])
 		}
-		a, _, _, err := localai.Ask(ctx, s.US1, system, prompt, nil, 0)
+		a, _, _, err := ep.Ask(ctx, system, prompt, nil, 0)
 		if err == nil && s.US1Dir != "" {
-			localai.AddWork(filepath.Join(s.US1Dir, "work-career.json"), localai.Sample{System: system, Prompt: prompt, Answer: a})
+			localai.AddWork(filepath.Join(s.US1Dir, "work-career"+ep.Suffix()+".json"), localai.Sample{System: system, Prompt: prompt, Answer: a})
 		}
 		return a, err
 	}

@@ -244,6 +244,7 @@ function Plan({ data, onRedo }: { data?: CareerData; onRedo: () => void }) {
 
 function Settings({ data, reload }: { data?: CareerData; reload: () => void }) {
   const us1 = useUS1()
+  const mini = useUS1(true, '/api/localai/mini')
   const [target, setTarget] = useState<string>()
   const [ai, setAi] = useState<string>()
   const save = async () => {
@@ -260,10 +261,12 @@ function Settings({ data, reload }: { data?: CareerData; reload: () => void }) {
         <select id="career-ai" value={cur} onChange={(e) => setAi(e.target.value)} className="h-10 min-w-0 flex-1 rounded-2xl border border-white/10 bg-zinc-900 px-3 text-sm text-zinc-100">
           <option value="">Claude</option>
           <option value="us-1" disabled={us1 !== 'ok' && cur !== 'us-1'}>UniSense-1 (free, on your PC){us1 !== 'ok' ? ': offline' : ''}</option>
+          <option value="us-1-mini" disabled={mini !== 'ok' && cur !== 'us-1-mini'}>US-1 Mini (free, on this phone){mini === 'ok' ? '' : mini === 'disabled' ? ': switched off in Settings' : mini === 'none' ? ': not installed' : ': not running'}</option>
         </select>
         <Button variant="primary" icon={<Save className="size-4" />} disabled={target === undefined && ai === undefined} onClick={save}>Save</Button>
       </div>
       {cur === 'us-1' && <p className="mt-2 text-xs text-zinc-500">When your PC is off, Claude answers instead.</p>}
+      {cur === 'us-1-mini' && <p className="mt-2 text-xs text-zinc-500">Small and slow, but needs no PC. When it isn't running, Claude answers instead.</p>}
     </Card>
   )
 }

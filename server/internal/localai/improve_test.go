@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestImproveKeepsBestGuide(t *testing.T) {
@@ -118,5 +119,71 @@ func TestImproveReviewsUS1WorkSinceLastTime(t *testing.T) {
 	AddWork(chat, Sample{System: "chat", Prompt: "later", Answer: "x"})
 	if n := m.newWork(); len(n) != 1 || len(n["chat"]) != 1 || n["chat"][0].Prompt != "later" {
 		t.Fatalf("after: %v", n)
+	}
+}
+
+func TestImproveEveryAvailableModel(t *testing.T) {
+	dir := t.TempDir()
+	hit := map[string]int{}
+	serve := func(name, key string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if key != "" && r.Header.Get("Authorization") != "Bearer "+key {
+				w.WriteHeader(401)
+				return
+			}
+			if r.URL.Path == "/health" {
+				return
+			}
+			hit[name]++
+			w.Write([]byte(`{"choices":[{"message":{"content":"answer"}}]}`))
+		}))
+	}
+	pc, mini := serve("pc", ""), serve("mini", "k3y")
+	defer pc.Close()
+	defer mini.Close()
+	stocks := filepath.Join(dir, "s.json")
+	AddSample(stocks, Sample{System: "sys", Prompt: "q", Answer: "a"})
+	miniChat := filepath.Join(dir, "work-chat-mini.json")
+	AddWork(miniChat, Sample{Prompt: "hi", Answer: "mini said"})
+	var graded []string
+	m := &Improver{Dir: dir, Samples: map[string]string{"stocks": stocks}, MiniWork: map[string]string{"chat": miniChat}, US1: pc.URL, Mini: mini.URL, MiniKey: "k3y",
+		Claude: func(_ context.Context, system, prompt string) (string, int, int, error) {
+			graded = append(graded, system[:60])
+			return fmt.Sprintf(`{"score": %d, "guide": {"stocks": "rule", "chat": "brief"}}`, len(graded)), 1, 1, nil // each guess scores higher
+		}}
+	rec := httptest.NewRecorder()
+	m.start()(rec, httptest.NewRequest("POST", "/", nil))
+	if rec.Code != 202 {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body)
+	}
+	for range 200 { // wait for both runs
+		m.mu.Lock()
+		r := m.running
+		m.mu.Unlock()
+		if !r {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if hit["pc"] == 0 || hit["mini"] == 0 {
+		t.Fatalf("models asked: %v", hit)
+	}
+	if len(m.historyOf(m.us1(""))) != 1 || len(m.historyOf(m.mini())) != 1 {
+		t.Fatalf("histories: %v / %v", m.historyOf(m.us1("")), m.historyOf(m.mini()))
+	}
+	if g := LoadGuideFor(dir, "-mini"); g["chat"] != "brief" || g["stocks"] != "rule" {
+		t.Fatalf("mini guide %v", g)
+	}
+	if len(m.newWorkOf(m.mini())) != 0 {
+		t.Fatal("mini work still new")
+	}
+	// Mini switched off: only US-1 is improved, and with nothing reachable the press is refused.
+	mini.Close()
+	m.up = nil
+	m.US1 = ""
+	rec = httptest.NewRecorder()
+	m.start()(rec, httptest.NewRequest("POST", "/", nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("nothing reachable: %d", rec.Code)
 	}
 }

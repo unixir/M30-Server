@@ -219,3 +219,7 @@ equals the model answer, otherwise the server runs the tests. An unmodified less
 of running. Answers made in the browser are queued in localStorage (`py.queue`, `web/src/lib/pyoffline.ts`) and sent in
 order when the server can be reached; opened topics and the overview are cached (`py.topic.*`, `py.overview`) for the next
 visit. What was typed in a question is kept (`py.draft.*`), also across "Retry the quiz".
+
+### Improve every model, and Mini everywhere (added 2026-12-21)
+- The Dashboard button is now **Improve my models**: it improves every model that is reachable right now, one after another (US-1 on the PC, then US-1 Mini on this phone). Each model has its own `guide[-mini].json`, `history[-mini].json` and work logs (`work-*-mini.json`); Claude's example tasks are shared. Mini is slow (~4 tok/s), so it runs 2 rounds on at most 3 tests with shorter prompts. The job hunter daemon's guide file is written only for US-1. Code: `localai/improve.go` (`model`, `runModel`).
+- US-1 Mini (`us-1-mini`) can be picked in Stocks and Career next to US-1 (and in the chat page). They use `localai.Pick` / `Endpoint` (URL + the Mini key) and fall back to Haiku / Claude when it isn't running. **Job Hunter is not offered Mini**: its daemon is a separate binary that only knows `us-1`.

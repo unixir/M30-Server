@@ -124,9 +124,9 @@ export default function HomeAI() {
   const box = useRef<HTMLTextAreaElement>(null)
   const [picking, setPicking] = useState(false) // the chat list, opened on phones
   const { data: info } = useApi<{ pc: string }>(user.admin ? '/api/localai/info' : null)
-  // What Improve US-1 taught it for chatting (Claude reviews its chat answers); not for Mini, a different model.
-  const { data: imp } = useApi<{ guide?: Record<string, string> }>(user.admin ? '/api/localai/improve' : null)
-  const learned = (t: string) => (t === 'pc' && imp?.guide?.chat?.trim() ? [{ role: 'system', content: `Extra instructions learned for you (follow them):\n${imp.guide.chat}` }] : [])
+  // What Improve taught each model for chatting (Claude reviews its chat answers). Mini has its own, it is a different model.
+  const { data: imp } = useApi<{ guide?: Record<string, string>; models?: { id: string; guide?: Record<string, string> }[] }>(user.admin ? '/api/localai/improve' : null)
+  const learned = (t: string) => { const g = (t === 'pc' ? imp?.guide : imp?.models?.find((m) => m.id === 'mini')?.guide)?.chat?.trim(); return g ? [{ role: 'system', content: `Extra instructions learned for you (follow them):\n${g}` }] : [] }
   const chat = chats.find((c) => c.id === cur)
 
   // Chats live on the M30, so every device sees the same ones. The list (titles and when each changed) is

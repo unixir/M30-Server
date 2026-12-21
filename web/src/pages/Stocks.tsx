@@ -208,6 +208,7 @@ function ScoreCard({ rules }: { rules?: Rule[] }) {
 function SettingsCard({ data, reload }: { data?: Data; reload: () => void }) {
   const [f, setF] = useState({ times: '', model: 'haiku', effort: 'off', target: '' })
   const us1 = useUS1()
+  const mini = useUS1(true, '/api/localai/mini')
   useEffect(() => { if (data) setF({ times: data.times, model: data.model, effort: data.effort, target: data.target }) }, [data?.times, data?.model, data?.effort, data?.target]) // eslint-disable-line react-hooks/exhaustive-deps
   const save = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -223,8 +224,10 @@ function SettingsCard({ data, reload }: { data?: Data; reload: () => void }) {
             <select value={f.model} onChange={(e) => setF({ ...f, model: e.target.value })} className="mt-1 h-10 w-full rounded-2xl border border-white/10 bg-zinc-900 px-3 text-sm text-zinc-100">
               <option value="haiku">Haiku (cheapest)</option><option value="sonnet">Sonnet (more careful)</option><option value="opus">Opus (most careful, uses the most of your limit)</option>
               <option value="us-1" disabled={us1 !== 'ok' && data?.model !== 'us-1'}>UniSense-1 (free, on your PC{us1 === 'ok' ? '' : ': offline'})</option>
+              <option value="us-1-mini" disabled={mini !== 'ok' && data?.model !== 'us-1-mini'}>US-1 Mini (free, on this phone{mini === 'ok' ? '' : mini === 'disabled' ? ': switched off in Settings' : mini === 'none' ? ': not installed' : ': not running'})</option>
             </select>
             {f.model === 'us-1' && <span className="mt-1 block text-xs text-zinc-500">Slow (minutes per answer) and can't search the web. If your PC is off when a brief runs, Haiku answers instead.</span>}
+            {f.model === 'us-1-mini' && <span className="mt-1 block text-xs text-zinc-500">Runs on this phone, so no PC is needed, but it is small and slow and can't search the web. If it isn't running when a brief runs, Haiku answers instead.</span>}
           </label>
           <label className="block text-sm text-zinc-400">Effort
             <select value={f.effort} onChange={(e) => setF({ ...f, effort: e.target.value })} className="mt-1 h-10 w-full rounded-2xl border border-white/10 bg-zinc-900 px-3 text-sm text-zinc-100">

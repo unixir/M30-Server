@@ -32,11 +32,12 @@ import (
 )
 
 type Service struct {
-	DB           *sql.DB
-	Work         string // empty folder the Claude CLI runs in (no project files get picked up)
-	JobHunterDir string // its .env holds CLAUDE_CODE_OAUTH_TOKEN; read on every call, so a renewed token needs no restart
-	US1          string // UniSense-1 (llama-server on the owner's PC); used when the model setting is "us-1"
-	US1Dir       string // UniSense-1's learned instructions and the example tasks kept to improve them
+	DB            *sql.DB
+	Work          string // empty folder the Claude CLI runs in (no project files get picked up)
+	JobHunterDir  string // its .env holds CLAUDE_CODE_OAUTH_TOKEN; read on every call, so a renewed token needs no restart
+	US1           string // UniSense-1 (llama-server on the owner's PC); used when the model setting is "us-1"
+	Mini, MiniKey string // US-1 Mini on this phone, used when the setting is "us-1-mini"
+	US1Dir        string // UniSense-1's learned instructions and the example tasks kept to improve them
 
 	mu         sync.Mutex
 	running    bool
@@ -428,11 +429,15 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !models[in.Model] {
-		httpx.Error(w, 400, "model must be haiku, sonnet, opus or us-1")
+		httpx.Error(w, 400, "model must be haiku, sonnet, opus, us-1 or us-1-mini")
 		return
 	}
-	if in.Model == localai.Model && in.Model != s.setting("stocks_model") && !localai.Up(r.Context(), s.US1) {
-		httpx.Error(w, http.StatusConflict, "UniSense-1 is offline: start it on your PC first")
+	if ep, local := localai.Pick(in.Model, s.US1, s.Mini, s.MiniKey); local && in.Model != s.setting("stocks_model") && !ep.Up(r.Context()) {
+		if in.Model == localai.MiniModel {
+			httpx.Error(w, http.StatusConflict, "US-1 Mini is not running: switch it on in Settings first")
+		} else {
+			httpx.Error(w, http.StatusConflict, "UniSense-1 is offline: start it on your PC first")
+		}
 		return
 	}
 	if in.Effort == "" {
@@ -843,11 +848,11 @@ type Image struct {
 // never needs a file-reading tool that could also reach other files on the phone.
 func (s *Service) askWith(ctx context.Context, system, prompt, tools string, timeout time.Duration, imgs []Image) (string, int, int, error) {
 	model := s.setting("stocks_model")
-	if model == localai.Model {
-		if localai.Up(ctx, s.US1) {
-			return s.askUS1(ctx, system, prompt, tools, imgs)
+	if ep, ok := localai.Pick(model, s.US1, s.Mini, s.MiniKey); ok {
+		if ep.Up(ctx) {
+			return s.askLocal(ctx, ep, system, prompt, tools, imgs)
 		}
-		log.Printf("stocks: UniSense-1 is offline, asking Claude Haiku instead")
+		log.Printf("stocks: %s is offline, asking Claude Haiku instead", model)
 		model = "haiku"
 	}
 	a, in, out, err := s.claudeCLI(ctx, model, s.setting("stocks_effort"), system, prompt, tools, timeout, imgs)
@@ -956,32 +961,32 @@ func (s *Service) claudeCLI(ctx context.Context, model, effort, system, prompt, 
 	return r.Result, in, r.U.Output, nil
 }
 
-// askUS1 asks UniSense-1 on the owner's PC. It reads prompts slowly (a few tokens a second on that PC's CPU),
-// so it gets a long time limit; it has no web search, so it is told to work from the prompt alone.
-func (s *Service) askUS1(ctx context.Context, system, prompt, tools string, imgs []Image) (string, int, int, error) {
+// askLocal asks UniSense-1 on the owner's PC, or US-1 Mini on this phone. They read prompts slowly (a few tokens
+// a second), so they get a long time limit; they have no web search, so they are told to work from the prompt alone.
+func (s *Service) askLocal(ctx context.Context, ep localai.Endpoint, system, prompt, tools string, imgs []Image) (string, int, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
 	defer cancel()
 	if tools != "" {
 		system += "\n\nYou cannot search the web or open links: answer from the information in this message, and say when you would need fresher data."
 	}
-	system = localai.WithGuide(system, localai.LoadGuide(s.US1Dir)["stocks"])
+	system = localai.WithGuide(system, localai.LoadGuideFor(s.US1Dir, ep.Suffix())["stocks"])
 	urls := make([]string, len(imgs))
 	for i, im := range imgs {
 		urls[i] = "data:" + im.Type + ";base64," + im.Data
 	}
-	a, in, out, err := localai.Ask(ctx, s.US1, system, prompt, urls, 0)
-	log.Printf("stocks: UniSense-1 read %d tokens, wrote %d", in, out)
+	a, in, out, err := ep.Ask(ctx, system, prompt, urls, 0)
+	log.Printf("stocks: %s read %d tokens, wrote %d", ep.Name, in, out)
 	if err == nil && s.US1Dir != "" { // reviewed by Claude at the next Improve
 		p := prompt
 		if len(urls) > 0 {
 			p += fmt.Sprintf("\n[%d image(s) attached]", len(urls))
 		}
-		localai.AddWork(filepath.Join(s.US1Dir, "work-stocks.json"), localai.Sample{System: system, Prompt: p, Answer: a})
+		localai.AddWork(filepath.Join(s.US1Dir, "work-stocks"+ep.Suffix()+".json"), localai.Sample{System: system, Prompt: p, Answer: a})
 	}
 	return a, in, out, err
 }
 
-var models = map[string]bool{"haiku": true, "sonnet": true, "opus": true, localai.Model: true}
+var models = map[string]bool{"haiku": true, "sonnet": true, "opus": true, localai.Model: true, localai.MiniModel: true}
 var efforts = map[string]bool{"off": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true}
 
 // cliArgs builds the claude command line. User settings and hooks are never loaded (they add tokens). Effort "off"
