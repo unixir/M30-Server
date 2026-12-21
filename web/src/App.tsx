@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react'
-import { Bot, Briefcase, CheckCircle2, Code2, GraduationCap, Cloud, Command, Film, FolderOpen, Image, LayoutDashboard, LogOut, Magnet, MoreHorizontal, Search, Settings as Cog, Terminal, TrendingUp, TriangleAlert, X } from 'lucide-react'
+import { Bot, Briefcase, CheckCircle2, Code2, GraduationCap, Cloud, Command, Film, FolderOpen, Image, LayoutDashboard, LogOut, Magnet, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Search, Settings as Cog, Terminal, TrendingUp, TriangleAlert, X } from 'lucide-react'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { cx, Progress, Spinner, Toaster } from './components/ui'
@@ -80,6 +80,9 @@ function Shell() {
   const { user, logout } = useUser()
   const [palette, setPalette] = useState(false)
   const [more, setMore] = useState(false)
+  // Focus mode: the side menu and the phone tab bar are hidden so the page gets the whole screen (kept per device).
+  const [focus, setFocusState] = useState(() => { try { return localStorage.getItem('m30.focus') === '1' } catch { return false } })
+  const setFocus = (v: boolean) => { setFocusState(v); try { localStorage.setItem('m30.focus', v ? '1' : '0') } catch { /* not kept */ } }
   const loc = useLocation()
   // Guests only get movies (the server refuses everything else anyway).
   const nav = (user.guest ? NAV.filter((n) => n.to === '/movies' || n.to === '/settings') : NAV).filter((n) => !('admin' in n) || user.admin)
@@ -99,7 +102,7 @@ function Shell() {
   return (
     <div className="flex min-h-dvh">
       {/* Desktop sidebar */}
-      <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col p-4 md:flex">
+      <aside className={cx('sticky top-0 hidden h-dvh w-64 shrink-0 flex-col p-4', !focus && 'md:flex')}>
         <div className="glass flex h-full flex-col rounded-3xl p-4">
           <div className="mb-8 flex items-center gap-3 px-2 pt-2">
             <div className="rounded-2xl bg-gradient-to-br from-violet-500 to-cyan-500 p-2 shadow-lg shadow-violet-500/30"><Cloud className="size-5" /></div>
@@ -134,7 +137,7 @@ function Shell() {
         </div>
       </aside>
 
-      <main className="min-w-0 flex-1 px-4 pb-28 pt-6 md:px-8 md:pb-10 md:pt-8">
+      <main className={cx('min-w-0 flex-1', focus ? 'px-3 pb-6 pt-4 md:px-5' : 'px-4 pb-28 pt-6 md:px-8 md:pb-10 md:pt-8')}>
         <AnimatePresence mode="wait">
           <motion.div key={loc.pathname} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.18 }}>
             <Routes location={loc}>
@@ -155,8 +158,14 @@ function Shell() {
         </AnimatePresence>
       </main>
 
+      {/* A thin tab on the left edge hides or shows the menus */}
+      <button type="button" onClick={() => setFocus(!focus)} aria-pressed={focus} aria-label={focus ? 'Show the menus' : 'Hide the menus to use the whole screen'} title={focus ? 'Show the menus' : 'Hide the menus: use the whole screen'}
+        className="fixed left-0 top-1/2 z-50 grid h-14 w-6 -translate-y-1/2 cursor-pointer place-items-center rounded-r-xl border border-l-0 border-white/10 bg-zinc-900/80 text-zinc-400 backdrop-blur hover:text-white">
+        {focus ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
+      </button>
+
       {/* Mobile tab bar */}
-      <nav className="glass fixed inset-x-3 bottom-3 z-40 flex justify-around rounded-3xl bg-zinc-900/70 px-2 py-2 md:hidden" style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}>
+      <nav className={cx('glass fixed inset-x-3 bottom-3 z-40 flex justify-around rounded-3xl bg-zinc-900/70 px-2 py-2 md:hidden', focus && '!hidden')} style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}>
         {tabs.map(({ to, label, icon: Icon }) => (
           <NavLink key={to} to={to} end={to === '/'} className={({ isActive }) => cx('flex flex-col items-center gap-0.5 rounded-2xl px-2 py-1 text-[10px] font-medium', isActive ? 'text-violet-300' : 'text-zinc-500')}>
             <Icon className="size-5" />{label}
@@ -168,7 +177,7 @@ function Shell() {
           </button>
         )}
       </nav>
-      {more && (
+      {more && !focus && (
         <div className="glass fixed bottom-24 right-3 z-40 flex min-w-44 flex-col gap-1 rounded-3xl bg-zinc-900/90 p-2 md:hidden">
           {extra.map(({ to, label, icon: Icon }) => (
             <NavLink key={to} to={to} className={({ isActive }) => cx('flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium', isActive ? 'bg-white/10 text-violet-300' : 'text-zinc-300')}>

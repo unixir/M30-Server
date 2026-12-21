@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronLeft, ChevronRight, Circle, CircleDot, Flame, ListChecks, Menu, Play, RotateCcw, Target, Trophy } from 'lucide-react'
+import { CheckCircle2, ChevronLeft, ChevronRight, Circle, CircleDot, Flame, ListChecks, Menu, PanelLeftClose, Play, RotateCcw, Target, Trophy } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Navigate, NavLink, useNavigate, useParams } from 'react-router-dom'
 import { useUser } from '../App'
@@ -34,6 +34,8 @@ export default function Python() {
   const data = live ?? get<Overview | undefined>('py.overview', undefined) // the last one seen, while the server can't be reached
   useEffect(() => { if (live) put('py.overview', live) }, [live])
   const [menu, setMenu] = useState(false) // the topic list, opened on phones
+  const [hideTopics, setHideTopics] = useState(() => get<boolean>('py.hideTopics', false)) // collapsed on wide screens for a full-width page
+  const toggleTopics = () => { const v = !hideTopics; setHideTopics(v); put('py.hideTopics', v || undefined) }
   const [waiting, setWaiting] = useState(queued().length)
   useEffect(() => { // answers made offline go to the server as soon as it can be reached
     const sync = async () => { if (queued().length && (await flush())) reload(); setWaiting(queued().length) }
@@ -46,10 +48,11 @@ export default function Python() {
   useEffect(() => setMenu(false), [id])
   if (!user.admin) return <Navigate to="/" replace />
   return (
-    <div className="grid gap-4 md:grid-cols-[17rem_minmax(0,1fr)]">
+    <div className={cx('grid gap-4', !hideTopics && 'md:grid-cols-[17rem_minmax(0,1fr)]')}>
       <div className="md:sticky md:top-6 md:max-h-[calc(100dvh-3rem)] md:self-start">
-        <Button className="mb-2 w-full md:hidden" icon={<Menu className="size-4" />} onClick={() => setMenu((m) => !m)} aria-expanded={menu}>Topics</Button>
-        <Card className={cx('max-h-[70dvh] overflow-auto p-2 md:max-h-[calc(100dvh-3rem)] md:block', menu ? 'block' : 'hidden')}>
+        <Button className={cx('mb-2', hideTopics ? '' : 'w-full md:hidden')} icon={<Menu className="size-4" />} onClick={() => { setMenu((m) => !m); if (hideTopics) toggleTopics() }} aria-expanded={menu}>Topics</Button>
+        {!hideTopics && <Button className="mb-2 hidden w-full md:inline-flex" icon={<PanelLeftClose className="size-4" />} onClick={toggleTopics} title="Hide the topic list: the lesson gets the full width">Hide topics</Button>}
+        <Card className={cx('max-h-[70dvh] overflow-auto p-2 md:max-h-[calc(100dvh-3rem)]', hideTopics ? 'hidden' : menu ? 'block md:block' : 'hidden md:block')}>
           <Sidebar data={data} id={id} />
         </Card>
       </div>
