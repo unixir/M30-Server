@@ -73,6 +73,25 @@ type agentRun struct {
 	project string // the project file or Python file the page runs
 }
 
+// AgentBusy says whether any project's agent is working.
+func (s *Service) AgentBusy() bool {
+	s.mu.Lock()
+	list := make([]*agentRun, 0, len(s.agents))
+	for _, a := range s.agents {
+		list = append(list, a)
+	}
+	s.mu.Unlock()
+	for _, a := range list {
+		a.mu.Lock()
+		r := a.running
+		a.mu.Unlock()
+		if r {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *agentRun) add(st agentStep) {
 	a.mu.Lock()
 	a.steps = append(a.steps, st)

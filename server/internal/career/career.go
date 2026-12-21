@@ -179,6 +179,13 @@ type view struct {
 	Error   string      `json:"error"`
 }
 
+// Busy says whether the AI is writing questions or a plan in the background.
+func (s *Service) Busy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.busy != ""
+}
+
 func (s *Service) get(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	st := s.load()

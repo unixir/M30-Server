@@ -333,6 +333,13 @@ func (m *Improver) start() http.HandlerFunc {
 	}
 }
 
+// Busy says whether Improve is running.
+func (m *Improver) Busy() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.running
+}
+
 func (m *Improver) finish() {
 	m.mu.Lock()
 	m.running, m.step = false, ""

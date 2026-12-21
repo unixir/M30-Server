@@ -131,6 +131,13 @@ type Row struct {
 	Sig    []Signal `json:"signals"`
 }
 
+// Busy says whether a brief, the dip finder or an analyst answer is being worked on.
+func (s *Service) Busy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running || s.dipRunning || s.asking != ""
+}
+
 func (s *Service) holdings() ([]Holding, []string, error) {
 	var hs []Holding
 	rows, err := s.DB.Query(`SELECT symbol, qty, avg FROM stock_holdings ORDER BY symbol`)

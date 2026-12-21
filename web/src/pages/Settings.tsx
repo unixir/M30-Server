@@ -4,6 +4,7 @@ import { useUser } from '../App'
 import { Button, Card, copy, cx, IconButton, Input, Modal, PageHeader, toast } from '../components/ui'
 import { api, bytes, useApi, type Grant, type User } from '../lib/api'
 import { getScale, setScale, type ScaleKey } from '../lib/scale'
+import { setNavTop, useNavTop } from '../lib/device'
 
 function Section({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (
@@ -113,6 +114,7 @@ function MiniSection() {
 
 // Sliders apply live and are saved on this device only (a phone and a TV want different sizes).
 function DisplaySection() {
+  const navTop = useNavTop()
   const [s, setS] = useState({ ui: getScale('ui'), font: getScale('font') })
   const set = (k: ScaleKey, v: number) => { setScale(k, v); setS((p) => ({ ...p, [k]: v })) }
   const slider = (k: ScaleKey, label: string) => (
@@ -126,6 +128,16 @@ function DisplaySection() {
       <div className="space-y-4">
         {slider('ui', 'Interface size (everything)')}
         {slider('font', 'Text size')}
+        <div className="flex items-center gap-4">
+          <div className="min-w-0 flex-1">
+            <div className="text-sm text-zinc-300">Phone navigation bar at the top</div>
+            <p className="text-xs text-zinc-500">Moves the tab bar from the bottom of a phone screen to the top.</p>
+          </div>
+          <button type="button" role="switch" aria-checked={navTop} aria-label="Navigation bar at the top" onClick={() => setNavTop(!navTop)}
+            className={cx('relative h-7 w-12 shrink-0 cursor-pointer rounded-full transition-colors', navTop ? 'bg-violet-500' : 'bg-white/15')}>
+            <span className={cx('absolute top-1 size-5 rounded-full bg-white transition-all', navTop ? 'left-6' : 'left-1')} />
+          </button>
+        </div>
         <div className="flex items-center justify-between">
           <p className="text-xs text-zinc-500">Saved on this device only.</p>
           <Button onClick={() => { set('ui', 1); set('font', 1) }}>Reset</Button>

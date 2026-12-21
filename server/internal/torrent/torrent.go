@@ -195,6 +195,16 @@ type Item struct {
 	LowSpace bool    `json:"lowSpace,omitempty"`
 }
 
+// Busy says whether anything is downloading.
+func (m *Manager) Busy() bool {
+	for _, it := range m.List() {
+		if it.Status == "downloading" {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) List() []Item {
 	// Lock before querying, the same order as tick: the DB has one connection, so the opposite order
 	// deadlocked (List held the connection waiting for mu, tick held mu waiting for the connection) and

@@ -2,8 +2,10 @@ import { AnimatePresence, motion } from 'motion/react'
 import { Bot, Briefcase, CheckCircle2, Code2, GraduationCap, Cloud, Command, Film, FolderOpen, Image, LayoutDashboard, LogOut, Magnet, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Search, Settings as Cog, Terminal, TrendingUp, TriangleAlert, X } from 'lucide-react'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import Notifier from './components/Notifier'
 import { cx, Progress, Spinner, Toaster } from './components/ui'
 import { api, bytes, clearUploads, useUploads, type User } from './lib/api'
+import { useNavTop } from './lib/device'
 import Career from './pages/Career'
 import Code from './pages/Code'
 import Dashboard from './pages/Dashboard'
@@ -83,6 +85,7 @@ function Shell() {
   // Focus mode: the side menu and the phone tab bar are hidden so the page gets the whole screen (kept per device).
   const [focus, setFocusState] = useState(() => { try { return localStorage.getItem('m30.focus') === '1' } catch { return false } })
   const setFocus = (v: boolean) => { setFocusState(v); try { localStorage.setItem('m30.focus', v ? '1' : '0') } catch { /* not kept */ } }
+  const navTop = useNavTop() // the phone's tab bar at the top, a per-device setting
   const loc = useLocation()
   // Guests only get movies (the server refuses everything else anyway).
   const nav = (user.guest ? NAV.filter((n) => n.to === '/movies' || n.to === '/settings') : NAV).filter((n) => !('admin' in n) || user.admin)
@@ -137,7 +140,7 @@ function Shell() {
         </div>
       </aside>
 
-      <main className={cx('min-w-0 flex-1', focus ? 'px-3 pb-6 pt-4 md:px-5' : 'px-4 pb-28 pt-6 md:px-8 md:pb-10 md:pt-8')}>
+      <main className={cx('min-w-0 flex-1', focus ? 'px-3 pb-6 pt-4 md:px-5' : navTop ? 'px-4 pb-10 pt-24 md:px-8 md:pt-8' : 'px-4 pb-28 pt-6 md:px-8 md:pb-10 md:pt-8')}>
         <AnimatePresence mode="wait">
           <motion.div key={loc.pathname} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.18 }}>
             <Routes location={loc}>
@@ -165,7 +168,7 @@ function Shell() {
       </button>
 
       {/* Mobile tab bar */}
-      <nav className={cx('glass fixed inset-x-3 bottom-3 z-40 flex justify-around rounded-3xl bg-zinc-900/70 px-2 py-2 md:hidden', focus && '!hidden')} style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}>
+      <nav className={cx('glass fixed inset-x-3 z-40 flex justify-around rounded-3xl bg-zinc-900/70 px-2 py-2 md:hidden', navTop ? 'top-3' : 'bottom-3', focus && '!hidden')} style={navTop ? { marginTop: 'env(safe-area-inset-top)' } : { paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}>
         {tabs.map(({ to, label, icon: Icon }) => (
           <NavLink key={to} to={to} end={to === '/'} className={({ isActive }) => cx('flex flex-col items-center gap-0.5 rounded-2xl px-2 py-1 text-[10px] font-medium', isActive ? 'text-violet-300' : 'text-zinc-500')}>
             <Icon className="size-5" />{label}
@@ -178,7 +181,7 @@ function Shell() {
         )}
       </nav>
       {more && !focus && (
-        <div className="glass fixed bottom-24 right-3 z-40 flex min-w-44 flex-col gap-1 rounded-3xl bg-zinc-900/90 p-2 md:hidden">
+        <div className={cx('glass fixed right-3 z-40 flex min-w-44 flex-col gap-1 rounded-3xl bg-zinc-900/90 p-2 md:hidden', navTop ? 'top-24' : 'bottom-24')}>
           {extra.map(({ to, label, icon: Icon }) => (
             <NavLink key={to} to={to} className={({ isActive }) => cx('flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium', isActive ? 'bg-white/10 text-violet-300' : 'text-zinc-300')}>
               <Icon className="size-5" />{label}
@@ -187,20 +190,21 @@ function Shell() {
         </div>
       )}
 
-      <UploadTray />
+      <UploadTray top={navTop} />
+      <Notifier />
       {!user.guest && <Palette open={palette} onClose={() => setPalette(false)} />}
     </div>
   )
 }
 
-function UploadTray() {
+function UploadTray({ top }: { top: boolean }) {
   const list = useUploads()
   if (!list.length) return null
   const active = list.filter((u) => u.state === 'uploading')
   const total = list.reduce((a, u) => a + u.size, 0) || 1
   const sent = list.reduce((a, u) => a + (u.state === 'uploading' ? u.sent : u.size), 0)
   return (
-    <motion.div initial={{ y: 40, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className="glass fixed bottom-24 left-4 z-40 w-80 rounded-3xl bg-zinc-900/80 p-4 md:bottom-6 md:left-auto md:right-6">
+    <motion.div initial={{ y: 40, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className={cx('glass fixed left-4 z-40 w-80 rounded-3xl bg-zinc-900/80 p-4 md:bottom-6 md:left-auto md:right-6', top ? 'bottom-4' : 'bottom-24')}>
       <div className="mb-2 flex items-center justify-between text-sm font-medium">
         {active.length ? <span>Uploading {active.length} file{active.length > 1 ? 's' : ''}…</span> : <span className="flex items-center gap-2"><CheckCircle2 className="size-4 text-emerald-400" />Uploads finished</span>}
         {!active.length && <button aria-label="Dismiss" onClick={clearUploads} className="cursor-pointer text-zinc-400 hover:text-white"><X className="size-4" /></button>}

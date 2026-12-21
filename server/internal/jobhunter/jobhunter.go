@@ -128,6 +128,12 @@ func (s *Service) readMap(name string) map[string]any {
 	return m
 }
 
+// Busy says whether the daemon is searching right now (it writes that to status.json).
+func (s *Service) Busy() bool {
+	r, _ := s.readMap("status.json")["running"].(bool)
+	return r
+}
+
 func (s *Service) get(w http.ResponseWriter, _ *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"config": s.readMap("config.json"), "status": s.readMap("status.json"), "usage": s.readMap("usage.json"), "keys": s.envKeys()})
 }

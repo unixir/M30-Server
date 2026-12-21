@@ -18,6 +18,7 @@ import (
 	"golang.org/x/net/webdav"
 
 	"m30cloud/internal/access"
+	"m30cloud/internal/activity"
 	"m30cloud/internal/auth"
 	"m30cloud/internal/career"
 	"m30cloud/internal/code"
@@ -109,7 +110,8 @@ func main() {
 	ph.Routes(mux, noGuest)
 	md.Routes(mux, au.Require)
 	acc.Routes(mux, au.Require)
-	(&jobhunter.Service{Dir: os.Getenv("M30_JOBHUNTER_DIR"), US1: os.Getenv("M30_LOCALAI_URL")}).Routes(mux, au.Require) // admin panel for the job hunter daemon, off if unset
+	jh := &jobhunter.Service{Dir: os.Getenv("M30_JOBHUNTER_DIR"), US1: os.Getenv("M30_LOCALAI_URL")}
+	jh.Routes(mux, au.Require) // admin panel for the job hunter daemon, off if unset
 	tm.Routes(mux, noGuest)
 	us1Dir, jhDir := filepath.Join(data, "us1"), os.Getenv("M30_JOBHUNTER_DIR")
 	st := &stocks.Service{DB: db, Work: filepath.Join(data, "stocks-work"), JobHunterDir: jhDir, US1: os.Getenv("M30_LOCALAI_URL"), US1Dir: us1Dir, Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY")} // admin-only stock analyst
@@ -141,6 +143,15 @@ func main() {
 	cs.Routes(mux, au.Require)
 	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Power: miniPower, Improve: imp, Chats: &localai.Chats{Dir: filepath.Join(us1Dir, "chats"), Work: imp.Work["chat"], MiniWork: imp.MiniWork["chat"]}}).Routes(mux, au.Require)
 	si.Routes(mux, noGuest)
+	// What the page watches to notify the owner when a background task finishes while they are on another page.
+	var act activity.Registry
+	act.Add("stocks", "Stocks", "Stocks: the analysis is ready", "/stocks", true, st.Busy)
+	act.Add("career", "Career", "Career: your coach finished", "/career", true, cr.Busy)
+	act.Add("jobs", "Job Hunter", "Job Hunter: the search finished", "/jobs", true, jh.Busy)
+	act.Add("improve", "Improve", "Your models finished improving", "/", true, imp.Busy)
+	act.Add("code", "Code agent", "Code: the agent finished", "/code", true, cs.AgentBusy)
+	act.Add("torrents", "Downloads", "A download finished", "/torrents", false, tm.Busy)
+	act.Routes(mux, au.Require)
 	usage.Open(filepath.Join(data, "usage.json")) // AI tokens per day and model, shown in Settings
 	usage.Routes(mux, au.Require, jhDir)
 	mux.Handle("/dav/", davHandler(data, movies, au, acc, ph))
