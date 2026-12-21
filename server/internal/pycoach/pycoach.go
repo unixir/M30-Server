@@ -417,7 +417,7 @@ func (s *Service) answer(w http.ResponseWriter, r *http.Request) {
 		res.Correct = strings.EqualFold(strings.TrimSpace(in.Given), q.Answer)
 		res.Answer = q.Answer
 	case "output":
-		res.Correct = Normalize(in.Given) == q.Answer
+		res.Correct = Loose(in.Given) == Loose(q.Answer)
 		res.Answer = q.Answer
 	case "code":
 		if err := checkSize(in.Given); err != nil {

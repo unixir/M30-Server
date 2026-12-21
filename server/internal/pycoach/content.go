@@ -292,3 +292,18 @@ func Normalize(s string) string {
 	}
 	return strings.Trim(strings.Join(lines, "\n"), "\n")
 }
+
+// Loose is Normalize that also forgives spacing around punctuation, so {'a':1} matches {'a': 1} and f(1,2) matches
+// f(1, 2). Spaces between words stay significant. Used to mark "what does it print" answers.
+func Loose(s string) string {
+	lines := strings.Split(Normalize(s), "\n")
+	for i, l := range lines {
+		l = strings.Join(strings.Fields(l), " ")
+		for _, p := range []string{",", ":", "{", "}", "[", "]", "(", ")"} {
+			l = strings.ReplaceAll(l, " "+p, p)
+			l = strings.ReplaceAll(l, p+" ", p)
+		}
+		lines[i] = l
+	}
+	return strings.Join(lines, "\n")
+}

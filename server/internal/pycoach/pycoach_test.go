@@ -220,3 +220,14 @@ func TestCheckAndRun(t *testing.T) {
 		t.Errorf("non-admin run: %d", c)
 	}
 }
+
+func TestLooseOutput(t *testing.T) {
+	for _, c := range [][2]string{{"{'aa':2, 'cc':2}", "{'aa': 2, 'cc': 2}"}, {"[1,2 , 3]", "[1, 2, 3]"}, {" a  b \n", "a b"}} {
+		if Loose(c[0]) != Loose(c[1]) {
+			t.Errorf("%q should match %q", c[0], c[1])
+		}
+	}
+	if Loose("a b") == Loose("ab") || Loose("1 2") == Loose("12") {
+		t.Error("a missing space between words must still be wrong")
+	}
+}

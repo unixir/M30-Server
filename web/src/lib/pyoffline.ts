@@ -42,3 +42,6 @@ export async function flush(): Promise<boolean> {
 
 /** The server's Normalize: trailing spaces off every line, blank lines off both ends. */
 export const normalize = (s: string) => s.replace(/\r\n/g, '\n').split('\n').map((l) => l.replace(/[ \t]+$/, '')).join('\n').replace(/^\n+|\n+$/g, '')
+
+/** The server's Loose: also forgives spacing around punctuation, so {'a':1} matches {'a': 1}. */
+export const loose = (s: string) => normalize(s).split('\n').map((l) => l.split(/\s+/).filter(Boolean).join(' ').replace(/ ?([,:{}[\]()]) ?/g, '$1')).join('\n')

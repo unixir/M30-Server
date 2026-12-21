@@ -4,7 +4,7 @@ import { Navigate, NavLink, useNavigate, useParams } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, Card, cx, Md, PageHeader, Progress, Spinner, toast } from '../components/ui'
 import { api, useApi } from '../lib/api'
-import { enqueue, flush, get, normalize, put, queued } from '../lib/pyoffline'
+import { enqueue, flush, get, loose, normalize, put, queued } from '../lib/pyoffline'
 
 // The Python course: a sidebar of topics with progress dots, short lessons in the style of w3schools (examples you
 // can try), a quiz at the end of each topic, and a dashboard with progress and knowledge scores. Content and marking
@@ -411,7 +411,7 @@ function Question({ n, q, topic, record, refresh }: { n: number; q: QView; topic
     if (!g.trim() || busy) return
     if (q.kind !== 'code') put(draftKey, g)
     const known = q.kind === 'mcq' ? g.trim().toUpperCase() === q.answer?.toUpperCase()
-      : q.kind === 'output' ? normalize(g) === q.answer
+      : q.kind === 'output' ? loose(g) === loose(q.answer ?? '')
         : normalize(g) === normalize(q.model ?? '\u0000') ? true : undefined // undefined: only the tests can say
     if (known !== undefined) {
       setRes({ correct: known, answer: q.answer, model: q.model, explain: q.explain, done: false, right: 0 }); setAgain(false); setErrs(null); setNoCheck('')
