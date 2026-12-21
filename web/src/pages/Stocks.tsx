@@ -140,7 +140,7 @@ function HoldingsCard({ data, reload }: { data?: Data; reload: () => void }) {
       toast('Saved'); reload()
     } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false) }
   }
-  const live = new Map(data?.rows.map((r) => [r.symbol, r]))
+  const live = new Map((data?.rows ?? []).filter((r) => !r.held).concat((data?.rows ?? []).filter((r) => r.held)).map((r) => [r.symbol, r] as const)) // a holding's row wins if the symbol is also on the watchlist
   return (
     <Card className="p-4 sm:p-6">
       <h2 className="mb-1 font-semibold">Your holdings</h2>

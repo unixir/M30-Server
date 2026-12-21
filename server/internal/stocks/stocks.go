@@ -156,6 +156,22 @@ func (s *Service) holdings() ([]Holding, []string, error) {
 	return hs, ws, nil
 }
 
+// notHeld drops the watchlist symbols that are also holdings. A stock in both lists would show up as two rows with
+// one symbol, and the page (which finds a holding's row by symbol) could pick the watchlist one and show no data.
+func notHeld(hs []Holding, ws []string) []string {
+	held := map[string]bool{}
+	for _, h := range hs {
+		held[h.Symbol] = true
+	}
+	var out []string
+	for _, w := range ws {
+		if !held[w] {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
 // table prices every holding and watchlist stock, with weights and today's signals.
 func (s *Service) table(ctx context.Context) (rows []Row, all []Series, total float64, err error) {
 	hs, ws, err := s.holdings()
@@ -175,7 +191,7 @@ func (s *Service) table(ctx context.Context) (rows []Row, all []Series, total fl
 		}
 		rows = append(rows, r)
 	}
-	for _, w := range ws {
+	for _, w := range notHeld(hs, ws) {
 		r := Row{Holding: Holding{Symbol: w}}
 		if ser, e := s.series(ctx, w); e != nil {
 			r.Error = e.Error()

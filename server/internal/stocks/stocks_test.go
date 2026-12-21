@@ -328,3 +328,11 @@ func TestApplyChatOnce(t *testing.T) {
 		t.Fatalf("watch %v status %q", ws, s.chats()[0].Status)
 	}
 }
+
+func TestWatchlistSkipsHoldings(t *testing.T) {
+	hs := []Holding{{Symbol: "DIVISLAB", Qty: 2, Avg: 5000}, {Symbol: "CIPLA", Qty: 1, Avg: 1}}
+	got := notHeld(hs, []string{"CIPLA", "SUNPHARMA", "DIVISLAB", "TORNTPHARM"})
+	if strings.Join(got, ",") != "SUNPHARMA,TORNTPHARM" {
+		t.Fatalf("watchlist rows %v", got)
+	}
+}
