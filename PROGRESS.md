@@ -230,3 +230,6 @@ visit. What was typed in a question is kept (`py.draft.*`), also across "Retry t
 
 ### Chat replies survive leaving the page (added 2026-12-21)
 The streaming request in `HomeAI.tsx` lives in a module-level `run` (not in the component), so opening another page no longer drops the reply: the page re-attaches to it when reopened, and if it ends while the page is closed, `send()` saves the chat to the M30 itself and raises a banner (`m30:notify` event, `Notifier.tsx`). A full browser reload or the phone suspending the tab still kills the stream.
+
+## US-1 Mini: sampling, loop guard
+The Mini looped in its reasoning. Requests to it now carry non-thinking sampling (temperature 0.7, top_p 0.8, top_k 20, presence/repeat penalties) and a short system prompt asking for direct, brief answers. The chat stops the stream when the last 8 lines are identical. These are per-request settings; if it still loops, add flags to `deploy/phone/m30-mini.sh` (needs `./deploy/deploy.sh` over USB).

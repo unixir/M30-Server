@@ -186,6 +186,7 @@ func (e Endpoint) Ask(ctx context.Context, system, prompt string, imgs []string,
 	}
 	if e.Name == MiniModel { // a 2B model at ~3 tokens/s can think for an hour and write nothing
 		req["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+		req["temperature"], req["top_p"], req["top_k"], req["presence_penalty"], req["repeat_penalty"] = 0.7, 0.8, 20, 1.5, 1.1 // Qwen's advice; the penalties stop repetition loops
 		if maxTokens == 0 {
 			req["max_tokens"] = 2000
 		}

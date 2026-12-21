@@ -24,6 +24,8 @@ type Prog = { steps: Step[]; live: Live }
 type Run = { id: string; title: string; at?: string; msgs: Msg[]; prog: Prog | null; ac: AbortController; target: 'pc' | 'mini' }
 let run: Run | null = null
 const H: { setChats?: Dispatch<SetStateAction<Chat[]>>; setBusy?: (b: boolean) => void; setProg?: (p: Prog | null) => void } = {}
+// True when the end of the text is the same line over and over: a model stuck in a loop never finishes by itself.
+const looping = (s: string) => { const l = s.slice(-1500).split('\n').map((x) => x.trim()).filter(Boolean); return l.length >= 8 && new Set(l.slice(-8)).size === 1 }
 const secs = (s?: Step) => (s ? Math.max(1, Math.round(((s.t1 ?? Date.now()) - s.t0) / 1000)) : undefined)
 // One line kept under the answer, e.g. "Read 1,433 tokens in 14s · thought for 23s · wrote 350 tokens at 9.1 tokens/s · 52s in all".
 function summary(steps: Step[], live: Live) {
@@ -83,7 +85,9 @@ const tokens = (m: Msg) => Math.ceil((m.content.length + (m.attach ?? []).reduce
 async function ask(srv: string, body: object, signal: AbortSignal) {
   // Mini is a 2B model at ~3 tokens/s: left to think it can spend its whole answer (an hour) on thinking and write
   // nothing, so thinking is off and the answer is capped.
-  if (srv.endsWith('/mini')) body = { max_tokens: 2000, ...body, chat_template_kwargs: { enable_thinking: false } }
+  // Sampling is Qwen's advice for answering without thinking; the repetition penalties stop the "*Wait, ...*" loops a
+  // small model falls into at low temperature.
+  if (srv.endsWith('/mini')) body = { max_tokens: 2000, temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5, repeat_penalty: 1.1, ...body, chat_template_kwargs: { enable_thinking: false } }
   const res = await fetch(`${srv}/v1/chat/completions`, { method: 'POST', credentials: 'same-origin', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   if (res.status === 401) window.dispatchEvent(new Event('m30:unauthorized'))
   if (!res.ok || !res.body) throw new Error(await res.json().then((j) => j.error?.message ?? j.error).catch(() => res.statusText))
@@ -146,7 +150,8 @@ export default function HomeAI() {
   const { data: info } = useApi<{ pc: string }>(user.admin ? '/api/localai/info' : null)
   // What Improve taught each model for chatting (Claude reviews its chat answers). Mini has its own, it is a different model.
   const { data: imp } = useApi<{ guide?: Record<string, string>; models?: { id: string; guide?: Record<string, string> }[] }>(user.admin ? '/api/localai/improve' : null)
-  const learned = (t: string) => { const g = (t === 'pc' ? imp?.guide : imp?.models?.find((m) => m.id === 'mini')?.guide)?.chat?.trim(); return g ? [{ role: 'system', content: `Extra instructions learned for you (follow them):\n${g}` }] : [] }
+  const MINI_BASE = 'You are a helpful assistant running on a phone. Answer directly and briefly, without repeating yourself. Use short paragraphs and code blocks. If the user says they are an experienced developer, skip the basics.'
+  const learned = (t: string) => { const g = (t === 'pc' ? imp?.guide : imp?.models?.find((m) => m.id === 'mini')?.guide)?.chat?.trim(); const base = t === 'mini' ? [{ role: 'system', content: MINI_BASE }] : []; return g ? [...base, { role: 'system', content: `Extra instructions learned for you (follow them):\n${g}` }] : base }
   const chat = chats.find((c) => c.id === cur)
 
   // Chats live on the M30, so every device sees the same ones. The list (titles and when each changed) is
@@ -289,6 +294,7 @@ export default function HomeAI() {
     // The steps shown live under the reply, as Claude's page does: each closes when the next starts.
     let steps: Step[] = []
     const live: Live = {}
+    let loop = false
     const step = (k: Step['k']) => {
       if (steps.at(-1)?.k === k) return
       const now = Date.now()
@@ -327,12 +333,14 @@ export default function HomeAI() {
           if (d.content) step('write')
           if (p || t) tick()
           if (d.content || d.reasoning_content) patch(id, (m) => ({ ...m, content: m.content + (d.content ?? ''), think: (m.think ?? '') + (d.reasoning_content ?? '') }))
+          if (!loop && (d.content || d.reasoning_content) && looping(run?.id === id ? (run.msgs.at(-1)?.content || run.msgs.at(-1)?.think || '') : '')) { loop = true; ac.abort() }
         }
       }
       step('done')
       patch(id, (m) => ({ ...m, stats: summary(steps, live), thinkS: secs(steps.find((s) => s.k === 'think')), error: m.content.trim() ? m.error : 'The model used its whole answer on thinking and wrote no reply. Ask again, shorter and more direct.' }))
     } catch (e) {
-      if (!ac.signal.aborted) patch(id, (m) => ({ ...m, error: (e as Error).message || 'Something went wrong', stats: summary(steps, live) }))
+      if (loop) patch(id, (m) => ({ ...m, error: 'Stopped: the model got stuck repeating itself. Try a shorter, more direct question.', stats: summary(steps, live) }))
+      else if (!ac.signal.aborted) patch(id, (m) => ({ ...m, error: (e as Error).message || 'Something went wrong', stats: summary(steps, live) }))
     } finally {
       const done = run
       run = null
