@@ -81,6 +81,9 @@ const tokens = (m: Msg) => Math.ceil((m.content.length + (m.attach ?? []).reduce
   + (m.attach ?? []).filter((a) => a.url).length * IMG_TOKENS + 8
 
 async function ask(srv: string, body: object, signal: AbortSignal) {
+  // Mini is a 2B model at ~3 tokens/s: left to think it can spend its whole answer (an hour) on thinking and write
+  // nothing, so thinking is off and the answer is capped.
+  if (srv.endsWith('/mini')) body = { max_tokens: 2000, ...body, chat_template_kwargs: { enable_thinking: false } }
   const res = await fetch(`${srv}/v1/chat/completions`, { method: 'POST', credentials: 'same-origin', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   if (res.status === 401) window.dispatchEvent(new Event('m30:unauthorized'))
   if (!res.ok || !res.body) throw new Error(await res.json().then((j) => j.error?.message ?? j.error).catch(() => res.statusText))
@@ -327,7 +330,7 @@ export default function HomeAI() {
         }
       }
       step('done')
-      patch(id, (m) => ({ ...m, stats: summary(steps, live), thinkS: secs(steps.find((s) => s.k === 'think')) }))
+      patch(id, (m) => ({ ...m, stats: summary(steps, live), thinkS: secs(steps.find((s) => s.k === 'think')), error: m.content.trim() ? m.error : 'The model used its whole answer on thinking and wrote no reply. Ask again, shorter and more direct.' }))
     } catch (e) {
       if (!ac.signal.aborted) patch(id, (m) => ({ ...m, error: (e as Error).message || 'Something went wrong', stats: summary(steps, live) }))
     } finally {

@@ -184,6 +184,12 @@ func (e Endpoint) Ask(ctx context.Context, system, prompt string, imgs []string,
 	if maxTokens > 0 {
 		req["max_tokens"] = maxTokens
 	}
+	if e.Name == MiniModel { // a 2B model at ~3 tokens/s can think for an hour and write nothing
+		req["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+		if maxTokens == 0 {
+			req["max_tokens"] = 2000
+		}
+	}
 	body, _ := json.Marshal(req)
 	hr, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(base, "/")+"/v1/chat/completions", bytes.NewReader(body))
 	if err != nil {
