@@ -62,6 +62,7 @@ export default function Settings() {
         {user.admin && <UsersSection me={user} />}
 
         {user.admin && <MiniSection />}
+        {user.admin && <ClaudeTokenSection />}
 
         {user.admin && <UsageSection />}
 
@@ -260,6 +261,28 @@ function UsageSection() {
         </div>
       )}
       <p className="mt-3 text-xs text-zinc-500">“Read” includes Claude’s cached input, which costs far less than new input. Resets at midnight{data ? ` (${data.date})` : ''}.</p>
+    </Section>
+  )
+}
+
+// The Claude Code subscription token every Claude call (Stocks, Career, Code, Improve) logs in with.
+function ClaudeTokenSection() {
+  const { data, reload } = useApi<{ set: boolean; tail?: string }>('/api/claude/token')
+  const [token, setToken] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function save(e: React.FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    try { await api('/api/claude/token', { method: 'PUT', body: { token } }); toast('Claude token switched'); setToken(''); reload() } catch (err) { toast((err as Error).message, 'err') } finally { setBusy(false) }
+  }
+  return (
+    <Section icon={<KeyRound className="size-4" />} title="Claude Code token">
+      <p className="mb-3 text-sm text-zinc-400">{data ? (data.set ? <>Current token ends in <b className="text-zinc-200">…{data.tail}</b>.</> : 'No token set yet.') : 'Loading…'}</p>
+      <form onSubmit={save} className="space-y-3">
+        <Input type="password" aria-label="New Claude Code token" placeholder="Paste the output of `claude setup-token`" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} required />
+        <Button type="submit" variant="primary" disabled={busy || !token.trim()}>Switch token</Button>
+      </form>
+      <p className="mt-3 text-xs text-zinc-500">Used by Stocks, Career, Code and Improve straight away; the job hunter reads it next time it starts. Only the last 4 characters are ever shown back.</p>
     </Section>
   )
 }

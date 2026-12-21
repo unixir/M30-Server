@@ -233,3 +233,6 @@ The streaming request in `HomeAI.tsx` lives in a module-level `run` (not in the 
 
 ## US-1 Mini: sampling, loop guard
 The Mini looped in its reasoning. Requests to it now carry non-thinking sampling (temperature 0.7, top_p 0.8, top_k 20, presence/repeat penalties) and a short system prompt asking for direct, brief answers. The chat stops the stream when the last 8 lines are identical. These are per-request settings; if it still loops, add flags to `deploy/phone/m30-mini.sh` (needs `./deploy/deploy.sh` over USB).
+
+## Switch the Claude token from Settings
+Settings → "Claude Code token" (admins): paste the output of `claude setup-token`. `PUT /api/claude/token` rewrites the `CLAUDE_CODE_OAUTH_TOKEN=` line in the job hunter's `.env` (mode 600, other lines kept); `GET` returns only whether it is set and its last 4 characters. Stocks, Career, Code and Improve read the file on every call, so it applies at once. Code: `stocks/token.go`.

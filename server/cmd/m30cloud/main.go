@@ -154,6 +154,7 @@ func main() {
 	act.Routes(mux, au.Require)
 	usage.Open(filepath.Join(data, "usage.json")) // AI tokens per day and model, shown in Settings
 	usage.Routes(mux, au.Require, jhDir)
+	stocks.TokenRoutes(mux, au.Require, jhDir)
 	mux.Handle("/dav/", davHandler(data, movies, au, acc, ph))
 	// Runs a query: with one DB connection, a stuck connection freezes logins while static pages still load.
 	// m30-start restarts the app when this fails.
