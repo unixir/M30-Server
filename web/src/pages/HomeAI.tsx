@@ -1,5 +1,5 @@
 import { Bot, Check, FileText, MessagesSquare, Paperclip, Plus, Send, Square, Trash2, X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, Card, cx, Empty, IconButton, Md, Modal, PageHeader, Progress, Spinner, toast, US1Badge } from '../components/ui'
@@ -17,6 +17,13 @@ type ChatMeta = { id: string; title: string; at: string }
 type Step = { k: 'compact' | 'connect' | 'read' | 'think' | 'write' | 'done'; t0: number; t1?: number }
 type Live = { pct?: number; read?: number; words?: number; wrote?: number; tps?: number }
 type Prog = { steps: Step[]; live: Live }
+
+// A reply keeps streaming when you open another page: the request lives on in this module, not in the page. While the
+// page is closed the reply is collected here and saved to the M30 when it ends (with a banner, see Notifier); when the
+// page opens again it picks the running reply up where it is. `H` holds the open page's setters, empty while it is closed.
+type Run = { id: string; title: string; at?: string; msgs: Msg[]; prog: Prog | null; ac: AbortController; target: 'pc' | 'mini' }
+let run: Run | null = null
+const H: { setChats?: Dispatch<SetStateAction<Chat[]>>; setBusy?: (b: boolean) => void; setProg?: (p: Prog | null) => void } = {}
 const secs = (s?: Step) => (s ? Math.max(1, Math.round(((s.t1 ?? Date.now()) - s.t0) / 1000)) : undefined)
 // One line kept under the answer, e.g. "Read 1,433 tokens in 14s · thought for 23s · wrote 350 tokens at 9.1 tokens/s · 52s in all".
 function summary(steps: Step[], live: Live) {
@@ -123,6 +130,16 @@ export default function HomeAI() {
   const end = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLTextAreaElement>(null)
   const [picking, setPicking] = useState(false) // the chat list, opened on phones
+  useEffect(() => { // this page is open: send it the running reply's updates, and pick up one started before it was closed
+    H.setChats = setChats; H.setBusy = setBusy; H.setProg = setProg
+    if (run) {
+      const r = run
+      dirty.current.add(r.id)
+      setChats((cs) => [{ id: r.id, title: r.title, at: r.at, msgs: r.msgs }, ...cs.filter((c) => c.id !== r.id)])
+      setCur(r.id); setTarget(r.target); setBusy(true); setProg(r.prog); stop.current = r.ac
+    }
+    return () => { H.setChats = H.setBusy = H.setProg = undefined }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const { data: info } = useApi<{ pc: string }>(user.admin ? '/api/localai/info' : null)
   // What Improve taught each model for chatting (Claude reviews its chat answers). Mini has its own, it is a different model.
   const { data: imp } = useApi<{ guide?: Record<string, string>; models?: { id: string; guide?: Record<string, string> }[] }>(user.admin ? '/api/localai/improve' : null)
@@ -215,7 +232,12 @@ export default function HomeAI() {
 
   if (!user.admin) return <Navigate to="/" replace />
 
-  const patch = (id: string, f: (m: Msg) => Msg) => { dirty.current.add(id); setChats((cs) => cs.map((c) => (c.id === id && c.msgs ? { ...c, msgs: c.msgs.map((m, i) => (i === c.msgs!.length - 1 ? f(m) : m)) } : c))) }
+  const patch = (id: string, f: (m: Msg) => Msg) => {
+    dirty.current.add(id)
+    if (run?.id === id) run.msgs = run.msgs.map((m, i) => (i === run!.msgs.length - 1 ? f(m) : m))
+    const msgs = run?.id === id ? run.msgs : undefined
+    H.setChats?.((cs) => cs.map((c) => (c.id === id && c.msgs ? { ...c, msgs: msgs ?? c.msgs.map((m, i) => (i === c.msgs!.length - 1 ? f(m) : m)) } : c)))
+  }
   const remove = (id: string) => {
     dirty.current.delete(id)
     api(`/api/localai/chats/${id}`, { method: 'DELETE' }).catch((e) => toast(`Couldn't delete it: ${(e as Error).message}`, 'err'))
@@ -249,12 +271,18 @@ export default function HomeAI() {
     const mine: Msg = { role: 'user', content: text, attach: files.length ? files : undefined }
     let base = chat?.msgs ?? []
     const title = chat?.title ?? (text || files[0].name).slice(0, 60)
-    const show = (msgs: Msg[]) => { dirty.current.add(id); setChats((cs) => [{ id, title, at: chat?.at, msgs: [...msgs, mine, { role: 'assistant', content: '', by: target }] }, ...cs.filter((c) => c.id !== id)]) }
+    const ac = new AbortController()
+    stop.current = ac
+    const show = (msgs: Msg[]) => {
+      dirty.current.add(id)
+      const all: Msg[] = [...msgs, mine, { role: 'assistant', content: '', by: target }]
+      run = { id, title, at: chat?.at, msgs: all, prog: run?.prog ?? null, ac, target }
+      H.setChats?.((cs) => [{ id, title, at: chat?.at, msgs: all }, ...cs.filter((c) => c.id !== id)])
+    }
     show(base)
     save({ id, title, msgs: [...base, mine] }).catch(() => {}) // the question shows on other devices at once; the answer when it's done
     setCur(id); setQ(''); setFiles([]); setBusy(true)
-    const ac = new AbortController()
-    stop.current = ac
+    const setP = (p: Prog | null) => { if (run) run.prog = p; H.setProg?.(p) }
     // The steps shown live under the reply, as Claude's page does: each closes when the next starts.
     let steps: Step[] = []
     const live: Live = {}
@@ -262,9 +290,9 @@ export default function HomeAI() {
       if (steps.at(-1)?.k === k) return
       const now = Date.now()
       steps = [...steps.map((s) => (s.t1 ? s : { ...s, t1: now })), { k, t0: now }]
-      setProg({ steps, live: { ...live } })
+      setP({ steps, live: { ...live } })
     }
-    const tick = () => setProg({ steps, live: { ...live } })
+    const tick = () => setP({ steps, live: { ...live } })
     try {
       // Too full for this question and its answer: compact the older messages first.
       if ([...base, mine].reduce((n, m) => n + tokens(m), 0) + REPLY_ROOM > ctx && base.length > KEEP) {
@@ -303,7 +331,13 @@ export default function HomeAI() {
     } catch (e) {
       if (!ac.signal.aborted) patch(id, (m) => ({ ...m, error: (e as Error).message || 'Something went wrong', stats: summary(steps, live) }))
     } finally {
-      setBusy(false); setProg(null); stop.current = null
+      const done = run
+      run = null
+      H.setBusy?.(false); H.setProg?.(null); stop.current = null
+      if (!H.setChats && done) { // the page was closed meanwhile: nothing will save it, so do it here
+        api(`/api/localai/chats/${done.id}`, { method: 'PUT', body: { id: done.id, title: done.title, msgs: done.msgs } }).catch(() => {})
+        if (!ac.signal.aborted) window.dispatchEvent(new CustomEvent('m30:notify', { detail: { title: 'UniSense-1 finished its answer', to: '/ai' } }))
+      }
     }
   }
 

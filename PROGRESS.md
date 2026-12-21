@@ -227,3 +227,6 @@ visit. What was typed in a question is kept (`py.draft.*`), also across "Retry t
 ### Device prefs and finished-task banners (added 2026-12-21)
 - Settings → Display: "Phone navigation bar at the top" (`web/src/lib/device.ts`, localStorage `m30.navTop`, per device, not the account).
 - `GET /api/activity` (`internal/activity`) lists background tasks and whether each is running (stocks, career, job hunter via status.json, Improve, Code agents, torrents). Each service has a cheap `Busy()`; they are registered in main.go. `web/src/components/Notifier.tsx` polls it every 8 s, and when a task it saw running has stopped and you are not on its page, shows a phone-style banner that opens the page when tapped (10 s). To cover a new task: add a `Busy()` and one `act.Add(...)` line.
+
+### Chat replies survive leaving the page (added 2026-12-21)
+The streaming request in `HomeAI.tsx` lives in a module-level `run` (not in the component), so opening another page no longer drops the reply: the page re-attaches to it when reopened, and if it ends while the page is closed, `send()` saves the chat to the M30 itself and raises a banner (`m30:notify` event, `Notifier.tsx`). A full browser reload or the phone suspending the tab still kills the stream.

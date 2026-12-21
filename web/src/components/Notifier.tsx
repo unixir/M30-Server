@@ -23,6 +23,17 @@ export default function Notifier() {
   useEffect(() => { here.current = loc.pathname }, [loc.pathname])
 
   const drop = (key: number) => setItems((l) => l.filter((b) => b.key !== key))
+  const show = (title: string, to: string) => {
+    const key = ++next
+    setItems((l) => [...l.slice(-2), { key, title, to }])
+    setTimeout(() => drop(key), SHOWN_MS)
+  }
+  // Pages can raise a banner themselves, e.g. a chat reply that finished after the page was closed.
+  useEffect(() => {
+    const on = (e: Event) => { const d = (e as CustomEvent<{ title: string; to: string }>).detail; if (here.current !== d.to) show(d.title, d.to) }
+    window.addEventListener('m30:notify', on)
+    return () => window.removeEventListener('m30:notify', on)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     let off = false
@@ -34,9 +45,7 @@ export default function Notifier() {
       for (const t of tasks) {
         const onIt = t.to === '/' ? here.current === '/' : here.current === t.to || here.current.startsWith(t.to + '/')
         if (was.current[t.id] && !t.running && !onIt) {
-          const key = ++next
-          setItems((l) => [...l.slice(-2), { key, title: t.done, to: t.to }])
-          setTimeout(() => drop(key), SHOWN_MS)
+          show(t.done, t.to)
         }
         was.current[t.id] = t.running
       }
