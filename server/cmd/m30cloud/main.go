@@ -142,7 +142,13 @@ func main() {
 	// shortcut: Claude only for now (the owner's choice); code.Model takes the local models (US-1, US-1 Code, Mini) when wanted.
 	cs.Routes(mux, au.Require)
 	limits := &localai.Limits{File: filepath.Join(us1Dir, "limit.json")} // how much of the PC / this phone the local models may use
-	(&localai.Service{Limits: limits, Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Power: miniPower, Improve: imp, Chats: &localai.Chats{Dir: filepath.Join(us1Dir, "chats"), Work: imp.Work["chat"], MiniWork: imp.MiniWork["chat"]}}).Routes(mux, au.Require)
+	var pcPower *localai.PCPower                                         // Settings' switches for the PC's models; D:\LLM\helper.key on the PC is a copy of this key
+	if k, err := localai.PCKey(filepath.Join(us1Dir, "pc-helper.key")); err != nil {
+		log.Printf("localai: no switches for the PC's models: %v", err)
+	} else {
+		pcPower = &localai.PCPower{Key: k}
+	}
+	(&localai.Service{PCPower: pcPower, Limits: limits, Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Power: miniPower, Improve: imp, Chats: &localai.Chats{Dir: filepath.Join(us1Dir, "chats"), Work: imp.Work["chat"], MiniWork: imp.MiniWork["chat"]}}).Routes(mux, au.Require)
 	si.Routes(mux, noGuest)
 	// What the page watches to notify the owner when a background task finishes while they are on another page.
 	var act activity.Registry

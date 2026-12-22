@@ -61,6 +61,7 @@ export default function Settings() {
 
         {user.admin && <UsersSection me={user} />}
 
+        {user.admin && <PCSection />}
         {user.admin && <MiniSection />}
         {user.admin && <ClaudeTokenSection />}
 
@@ -78,6 +79,72 @@ export default function Settings() {
         </Section>
       </div>
     </div>
+  )
+}
+
+function Switch({ on, label, disabled, onClick }: { on: boolean; label: string; disabled?: boolean; onClick: () => void }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={onClick}
+      className={cx('relative h-7 w-12 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50', on ? 'bg-violet-500' : 'bg-white/15')}>
+      <span className={cx('absolute top-1 size-5 rounded-full bg-white transition-all', on ? 'left-6' : 'left-1')} />
+    </button>
+  )
+}
+
+type Limits = Record<'pc' | 'mini', number>
+
+// How much of its device a model may use. Saved when the slider is let go, not at every step.
+function LimitSlider({ device }: { device: 'pc' | 'mini' }) {
+  const { data, setData } = useApi<Limits>('/api/localai/limit')
+  const [drag, setDrag] = useState<number>()
+  if (!data) return null
+  const v = drag ?? data[device]
+  const save = async () => {
+    if (drag === undefined) return
+    try { if (drag !== data[device]) setData(await api<Limits>('/api/localai/limit', { method: 'PUT', body: { [device]: drag } })) } catch (e) { toast((e as Error).message, 'err') } finally { setDrag(undefined) }
+  }
+  return (
+    <label className="mt-4 block border-t border-white/10 pt-3">
+      <div className="mb-1 flex justify-between text-sm"><span className="text-zinc-300">Usage limit</span><span className="text-zinc-500">{v === 100 ? 'No limit' : `${v}%`}</span></div>
+      <input type="range" min={10} max={100} step={10} value={v} onChange={(e) => setDrag(Number(e.target.value))} onPointerUp={save} onKeyUp={save} onBlur={save} className="w-full accent-violet-500" />
+      <p className="mt-1 text-xs text-zinc-500">How much of {device === 'pc' ? 'the PC' : 'this phone'} the model may use. Lower is cooler and quieter, but slower.</p>
+    </label>
+  )
+}
+
+type PCStatus = { online: boolean; running: string; ready: boolean; want: string; pending: boolean }
+
+// The PC's two models. A helper on the PC (D:\LLM\Helper.bat) does the starting and stopping, with the same .bat files
+// as by hand. Only one fits on the PC's graphics card, so switching one on switches the other off.
+function PCSection() {
+  const { data, reload, setData } = useApi<PCStatus>('/api/localai/pc', 3000)
+  if (!data) return null
+  const set = async (want: string) => {
+    try { setData(await api<PCStatus>('/api/localai/pc', { method: 'PUT', body: { want } })) } catch (e) { toast((e as Error).message, 'err'); reload() }
+  }
+  const row = (id: string, name: string, about: string) => {
+    const running = data.running === id
+    const on = data.pending ? data.want === id : running
+    const state = !data.online ? 'PC not connected' : on ? (running && data.ready ? 'On' : 'Starting… (up to a minute)') : running ? 'Stopping…' : 'Off'
+    return (
+      <div className="flex items-center gap-4">
+        <div className="min-w-0 flex-1">
+          <div className="text-sm text-zinc-300">{name} <span className="text-zinc-500">· {state}</span></div>
+          <p className="mt-1 text-xs text-zinc-500">{about}</p>
+        </div>
+        <Switch on={on} label={name} disabled={!data.online || data.pending} onClick={() => set(on ? '' : id)} />
+      </div>
+    )
+  }
+  return (
+    <Section icon={<Bot className="size-4" />} title="UniSense-1 (on your PC)">
+      <div className="space-y-4">
+        {row('us1', 'US-1', 'The big model for chats, stocks, jobs and career.')}
+        {row('code', 'US-1 Code', 'The faster coding model, for VS Code and the llama page on the PC.')}
+        <p className="text-xs text-zinc-500">{data.online ? 'One at a time: switching one on switches the other off.' : 'The PC is off, asleep, or its helper isn\'t running.'}</p>
+      </div>
+      <LimitSlider device="pc" />
+    </Section>
   )
 }
 
@@ -110,11 +177,9 @@ function MiniSection() {
           <div className="text-sm text-zinc-300">{state}</div>
           <p className="mt-1 text-xs text-zinc-500">A small model for UniSense-1 chats when the PC is off. Switch it on when you need it.</p>
         </div>
-        <button type="button" role="switch" aria-checked={data.on} aria-label="US-1 Mini" disabled={busy} onClick={() => set(!data.on)}
-          className={cx('relative h-7 w-12 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50', data.on ? 'bg-violet-500' : 'bg-white/15')}>
-          <span className={cx('absolute top-1 size-5 rounded-full bg-white transition-all', data.on ? 'left-6' : 'left-1')} />
-        </button>
+        <Switch on={data.on} label="US-1 Mini" disabled={busy} onClick={() => set(!data.on)} />
       </div>
+      <LimitSlider device="mini" />
       <div className="mt-4 border-t border-white/10 pt-3">
         <label className="block text-sm text-zinc-300">Switch off by itself when unused for (minutes)</label>
         <div className="mt-2 flex gap-2">

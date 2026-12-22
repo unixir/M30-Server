@@ -29,6 +29,7 @@ type Service struct {
 	Improve  *Improver  // nil = no Improve button
 	Chats    *Chats     // nil = chats stay in each browser
 	Limits   *Limits    // nil = no usage limit
+	PCPower  *PCPower   // nil = no switches for the PC's models
 }
 
 // relay forwards only the endpoints the page needs under prefix; llama-server's admin endpoints (slots,
@@ -98,6 +99,9 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	}
 	if s.Chats != nil {
 		s.Chats.routes(mux, admin)
+	}
+	if s.PCPower != nil {
+		s.PCPower.routes(mux, admin)
 	}
 	if s.Limits != nil {
 		s.Limits.routes(mux, admin)
