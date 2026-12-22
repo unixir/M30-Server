@@ -148,6 +148,7 @@ export default function HomeAI() {
     return () => { H.setChats = H.setBusy = H.setProg = undefined }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const { data: info } = useApi<{ pc: string }>(user.admin ? '/api/localai/info' : null)
+  const { data: limit, setData: setLimit } = useApi<Record<'pc' | 'mini', number>>(user.admin ? '/api/localai/limit' : null)
   // What Improve taught each model for chatting (Claude reviews its chat answers). Mini has its own, it is a different model.
   const { data: imp } = useApi<{ guide?: Record<string, string>; models?: { id: string; guide?: Record<string, string> }[] }>(user.admin ? '/api/localai/improve' : null)
   const MINI_BASE = 'You are a helpful assistant running on a phone. Answer directly and briefly, without repeating yourself. Use short paragraphs and code blocks. If the user says they are an experienced developer, skip the basics.'
@@ -381,6 +382,16 @@ export default function HomeAI() {
           <option value="pc">US-1 (your PC)</option>
           <option value="mini" disabled={mini === 'none' || mini === 'disabled'}>US-1 Mini (this phone){mini === 'none' ? ': not installed' : mini === 'disabled' ? ': switched off in Settings' : ''}</option>
         </select>
+        {limit && (
+          <select value={limit[target]} aria-label="Limit device usage"
+            title={`How much of ${target === 'mini' ? 'this phone' : pc} the model may use. Lower is cooler and quieter, but slower.`}
+            onChange={async (e) => {
+              try { setLimit(await api('/api/localai/limit', { method: 'PUT', body: { [target]: Number(e.target.value) } })) } catch (err) { toast((err as Error).message, 'err') }
+            }}
+            className="h-10 rounded-2xl border border-white/10 bg-zinc-900 px-3 text-sm text-zinc-100">
+            {[100, 90, 80, 70, 60, 50, 40, 30, 20, 10].map((n) => <option key={n} value={n}>{n === 100 ? 'No usage limit' : `Limit usage: ${n}%`}</option>)}
+          </select>
+        )}
         <US1Badge h={health} />
         <Button icon={<Plus className="size-4" />} onClick={() => setCur(null)}>New chat</Button>
       </PageHeader>

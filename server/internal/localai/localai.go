@@ -28,6 +28,7 @@ type Service struct {
 	Power    *MiniPower // nil = no switch in Settings: Mini just runs
 	Improve  *Improver  // nil = no Improve button
 	Chats    *Chats     // nil = chats stay in each browser
+	Limits   *Limits    // nil = no usage limit
 }
 
 // relay forwards only the endpoints the page needs under prefix; llama-server's admin endpoints (slots,
@@ -97,6 +98,9 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	}
 	if s.Chats != nil {
 		s.Chats.routes(mux, admin)
+	}
+	if s.Limits != nil {
+		s.Limits.routes(mux, admin)
 	}
 	if s.Improve != nil {
 		s.Improve.US1, s.Improve.Mini, s.Improve.MiniKey = s.Upstream, s.Mini, s.MiniKey

@@ -141,7 +141,8 @@ func main() {
 		Claude: func() (string, string, error) { return stocks.ClaudeCLI(jhDir) }}
 	// shortcut: Claude only for now (the owner's choice); code.Model takes the local models (US-1, US-1 Code, Mini) when wanted.
 	cs.Routes(mux, au.Require)
-	(&localai.Service{Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Power: miniPower, Improve: imp, Chats: &localai.Chats{Dir: filepath.Join(us1Dir, "chats"), Work: imp.Work["chat"], MiniWork: imp.MiniWork["chat"]}}).Routes(mux, au.Require)
+	limits := &localai.Limits{File: filepath.Join(us1Dir, "limit.json")} // how much of the PC / this phone the local models may use
+	(&localai.Service{Limits: limits, Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Power: miniPower, Improve: imp, Chats: &localai.Chats{Dir: filepath.Join(us1Dir, "chats"), Work: imp.Work["chat"], MiniWork: imp.MiniWork["chat"]}}).Routes(mux, au.Require)
 	si.Routes(mux, noGuest)
 	// What the page watches to notify the owner when a background task finishes while they are on another page.
 	var act activity.Registry
@@ -176,6 +177,7 @@ func main() {
 	go st.Start(ctx)
 	if miniPower != nil && os.Getenv("M30_LOCALAI_URL") != "" { // Routes registers Mini only when US-1's URL is set
 		go miniPower.Watch(ctx)
+		go miniPower.Throttle(ctx, limits)
 	}
 	go (&ftpd.Driver{
 		Addr: env("M30_FTP_ADDR", ":2121"), PasvStart: envInt("M30_FTP_PASV_START", 30000),
