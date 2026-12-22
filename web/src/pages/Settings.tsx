@@ -81,18 +81,24 @@ export default function Settings() {
   )
 }
 
-type MiniPower = { on: boolean; running: boolean; memory: number; launcher: boolean }
+type MiniPower = { on: boolean; running: boolean; memory: number; launcher: boolean; idleMin: number }
 
 // US-1 Mini, the small LLM on this phone: off until switched on here, because even idle it holds over 1 GB of
 // memory. Off stops it at once; on, the phone's launcher starts it within 30 s and it loads in a few seconds more.
 function MiniSection() {
   const { data, error, reload, setData } = useApi<MiniPower>('/api/localai/mini/power', 5000)
   const [busy, setBusy] = useState(false)
+  const [idle, setIdle] = useState('')
   if (error && !data) return null // no Mini on this server
   if (!data) return null
   const set = async (on: boolean) => {
     setBusy(true)
     try { setData(await api<MiniPower>('/api/localai/mini/power', { method: 'PUT', body: { on } })); toast(on ? 'US-1 Mini is starting' : 'US-1 Mini switched off') } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false); reload() }
+  }
+  const saveIdle = async () => {
+    const n = Number(idle)
+    if (!Number.isInteger(n) || n < 0) { toast('Enter whole minutes (0 = never)', 'err'); return }
+    try { setData(await api<MiniPower>('/api/localai/mini/power', { method: 'PUT', body: { idleMin: n } })); setIdle(''); toast(n ? `Auto-off after ${n} idle min` : 'Auto-off disabled') } catch (e) { toast((e as Error).message, 'err') }
   }
   const state = data.on
     ? data.running ? `Running, using ${bytes(data.memory)} of memory` : data.launcher ? 'Starting… (within a minute)' : "Can't start: the phone's Mini launcher isn't running. It starts at the next reboot."
@@ -108,6 +114,14 @@ function MiniSection() {
           className={cx('relative h-7 w-12 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50', data.on ? 'bg-violet-500' : 'bg-white/15')}>
           <span className={cx('absolute top-1 size-5 rounded-full bg-white transition-all', data.on ? 'left-6' : 'left-1')} />
         </button>
+      </div>
+      <div className="mt-4 border-t border-white/10 pt-3">
+        <label className="block text-sm text-zinc-300">Switch off by itself when unused for (minutes)</label>
+        <div className="mt-2 flex gap-2">
+          <Input type="number" min={0} max={10080} inputMode="numeric" aria-label="Auto-off interval in minutes" placeholder={String(data.idleMin)} value={idle} onChange={(e) => setIdle(e.target.value)} />
+          <Button onClick={saveIdle} disabled={idle === ''}>Save</Button>
+        </div>
+        <p className="mt-2 text-xs text-zinc-500">Now: {data.idleMin ? `every ${data.idleMin} min it checks whether anything used Mini; if not, it switches off to save battery.` : 'never switches off by itself.'} 0 = never.</p>
       </div>
     </Section>
   )

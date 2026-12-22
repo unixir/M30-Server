@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"m30cloud/internal/auth"
 )
@@ -105,5 +106,78 @@ func TestMiniRelaySwitchedOff(t *testing.T) {
 	}
 	if w := do("GET", "/api/localai/mini/power", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"on":true`) {
 		t.Fatalf("status: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestMiniAutoOff(t *testing.T) {
+	dir, proc := t.TempDir(), t.TempDir()
+	cpu := func(ticks int) { // utime = ticks, stime = 0
+		os.WriteFile(filepath.Join(proc, "41", "stat"), []byte("41 (llama-server) S 1 2 3 4 5 6 7 8 9 10 "+strconv.Itoa(ticks)+" 0 0"), 0o644)
+	}
+	fakeProc(t, proc, "41", "llama-server", "llama-server", "S", "1200000")
+	cpu(1000)
+	now := time.Now()
+	m := &MiniPower{Dir: dir, Proc: proc, Now: func() time.Time { return now }, Send: func(int, Signal) error { return nil }}
+	if m.IdleMin() != 60 {
+		t.Fatal("default must be 60 minutes")
+	}
+	if err := m.Set(true); err != nil {
+		t.Fatal(err)
+	}
+	m.autoOff() // starts the clock
+	now = now.Add(59 * time.Minute)
+	m.autoOff()
+	if !m.On() {
+		t.Fatal("switched off before the interval")
+	}
+
+	// Used during the hour: stays on, and the next hour is judged on its own.
+	cpu(1000 + 5000)
+	now = now.Add(2 * time.Minute)
+	m.autoOff()
+	if !m.On() {
+		t.Fatal("switched off although the model was used")
+	}
+	now = now.Add(61 * time.Minute) // a quiet hour
+	m.autoOff()
+	if m.On() {
+		t.Fatal("still on after an idle hour")
+	}
+
+	// 0 = never; a changed interval applies from the next check.
+	m.SetIdleMin(0)
+	m.Set(true)
+	now = now.Add(48 * time.Hour)
+	m.autoOff()
+	if !m.On() {
+		t.Fatal("0 minutes must never switch it off")
+	}
+	if err := m.SetIdleMin(-5); err == nil {
+		t.Fatal("negative accepted")
+	}
+	m.SetIdleMin(10)
+	m.autoOff()
+	now = now.Add(11 * time.Minute)
+	m.autoOff()
+	if m.On() {
+		t.Fatal("10-minute interval ignored")
+	}
+
+	// A slot that is answering keeps it on.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer k" {
+			w.WriteHeader(401)
+			return
+		}
+		w.Write([]byte(`[{"id":0,"is_processing":true}]`))
+	}))
+	defer srv.Close()
+	m.URL, m.Key = srv.URL, "k"
+	m.Set(true)
+	m.autoOff()
+	now = now.Add(11 * time.Minute)
+	m.autoOff()
+	if !m.On() {
+		t.Fatal("switched off while answering")
 	}
 }

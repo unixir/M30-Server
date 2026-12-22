@@ -236,3 +236,6 @@ The Mini looped in its reasoning. Requests to it now carry non-thinking sampling
 
 ## Switch the Claude token from Settings
 Settings → "Claude Code token" (admins): paste the output of `claude setup-token`. `PUT /api/claude/token` rewrites the `CLAUDE_CODE_OAUTH_TOKEN=` line in the job hunter's `.env` (mode 600, other lines kept); `GET` returns only whether it is set and its last 4 characters. Stocks, Career, Code and Improve read the file on every call, so it applies at once. Code: `stocks/token.go`.
+
+## US-1 Mini switches itself off when idle
+`MiniPower.autoOff` (in `localai/mini.go`, run by `Watch` every 30 s): every N minutes (Settings → US-1 Mini, default 60, 0 = never; stored in `mini.idle` in the models folder) it checks whether anything used the model since the last check. "Used" is read from the process, so it covers every caller: the llama-server's CPU time grew by more than 3 s, or `/slots` says a request is being answered right now. If not, it does what the switch does (`Set(false)`: flag removed, launcher paused, model stopped, memory freed). Switching on, or changing the interval, starts a fresh interval. Test `TestMiniAutoOff`. This is all in `m30cloud`, so it self-updates (no USB deploy).

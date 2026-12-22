@@ -133,7 +133,7 @@ func main() {
 	}
 	var miniPower *localai.MiniPower // US-1 Mini's on/off switch in Settings; its files are in the models folder shared with Android
 	if os.Getenv("M30_LOCALAI_MINI_URL") != "" {
-		miniPower = &localai.MiniPower{Dir: env("M30_LOCALAI_MINI_DIR", "/srv/models")}
+		miniPower = &localai.MiniPower{Dir: env("M30_LOCALAI_MINI_DIR", "/srv/models"), URL: os.Getenv("M30_LOCALAI_MINI_URL"), Key: os.Getenv("M30_LOCALAI_MINI_KEY")}
 	}
 	// Code: .NET and Python projects written in the app, built and run in the sandbox, with Claude agents (admin-only).
 	_, port, _ := net.SplitHostPort(env("M30_ADDR", ":8080"))

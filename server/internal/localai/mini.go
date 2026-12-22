@@ -2,7 +2,9 @@ package localai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -28,7 +30,16 @@ type MiniPower struct {
 	Dir  string                        // the models folder shared with Android: mini.on (the flag) and mini.pid (the loop)
 	Proc string                        // the process table, /proc; tests use a fake
 	Send func(pid int, s Signal) error // nil = real signals
+	URL  string                        // Mini's address and key, to ask whether it is answering right now (optional)
+	Key  string
+	Now  func() time.Time // tests; nil = time.Now
 	mu   sync.Mutex
+
+	// auto-off bookkeeping, guarded by am
+	am    sync.Mutex
+	pid   int       // the llama-server being watched
+	ticks int64     // its CPU time (clock ticks) at the last check
+	due   time.Time // when to look next
 }
 
 type Signal int
@@ -164,12 +175,145 @@ func (m *MiniPower) Set(on bool) error {
 	return nil
 }
 
+const defaultIdleMin = 60
+
+// idleFile holds the auto-off interval in minutes; 0 = never switch off by itself.
+func (m *MiniPower) idleFile() string { return filepath.Join(m.Dir, "mini.idle") }
+
+// IdleMin is the auto-off interval in minutes (default 60; 0 = never).
+func (m *MiniPower) IdleMin() int {
+	b, err := os.ReadFile(m.idleFile())
+	if err != nil {
+		return defaultIdleMin
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || n < 0 {
+		return defaultIdleMin
+	}
+	return n
+}
+
+// SetIdleMin saves the auto-off interval (0 = never, at most a week).
+func (m *MiniPower) SetIdleMin(n int) error {
+	if n < 0 || n > 7*24*60 {
+		return errors.New("minutes must be 0 (never) to 10080")
+	}
+	m.resetClock()
+	return os.WriteFile(m.idleFile(), []byte(strconv.Itoa(n)+"\n"), 0o644)
+}
+
+// resetClock starts a fresh idle interval at the next check.
+func (m *MiniPower) resetClock() {
+	m.am.Lock()
+	m.due = time.Time{}
+	m.am.Unlock()
+}
+
+func (m *MiniPower) now() time.Time {
+	if m.Now != nil {
+		return m.Now()
+	}
+	return time.Now()
+}
+
+// cpuTicks is the CPU time (user + system, clock ticks) the model process has used since it started.
+func (m *MiniPower) cpuTicks(pid int) int64 {
+	b, err := os.ReadFile(filepath.Join(m.proc(), strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0
+	}
+	i := strings.LastIndexByte(string(b), ')')
+	if i < 0 {
+		return 0
+	}
+	f := strings.Fields(string(b[i+1:])) // f[0] is the state (field 3), so utime (14) is f[11] and stime (15) f[12]
+	if len(f) < 13 {
+		return 0
+	}
+	u, _ := strconv.ParseInt(f[11], 10, 64)
+	st, _ := strconv.ParseInt(f[12], 10, 64)
+	return u + st
+}
+
+// answering asks llama-server whether any slot is working on a request right now. False when it can't be asked.
+func (m *MiniPower) answering() bool {
+	if m.URL == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(m.URL, "/")+"/slots", nil)
+	if err != nil {
+		return false
+	}
+	if m.Key != "" {
+		req.Header.Set("Authorization", "Bearer "+m.Key)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	var slots []struct {
+		Processing bool `json:"is_processing"`
+	}
+	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&slots) != nil {
+		return false
+	}
+	for _, sl := range slots {
+		if sl.Processing {
+			return true
+		}
+	}
+	return false
+}
+
+// idleTicks is how much CPU time (1/100 s) the model may use between two checks and still count as idle: an idle
+// llama-server is nearly silent, a request burns seconds of CPU on four cores.
+const idleTicks = 300
+
+// autoOff switches Mini off when, for a whole interval, nothing used it. "Used" is judged from the process, so it
+// covers every caller (chat, Stocks, Career, the job hunter, anything else on the phone): the model's CPU time grew
+// by more than idleTicks since the last check, or a slot is answering right now. Called every 30 s by Watch.
+func (m *MiniPower) autoOff() {
+	m.am.Lock()
+	defer m.am.Unlock()
+	n := m.IdleMin()
+	pids := m.models()
+	if n == 0 || !m.On() || len(pids) == 0 {
+		m.pid, m.due = 0, time.Time{} // nothing to watch; the clock starts when the model appears
+		return
+	}
+	var pid int
+	for p := range pids {
+		pid = p
+	}
+	now, ticks := m.now(), m.cpuTicks(pid)
+	if pid != m.pid || m.due.IsZero() { // newly started (or the interval changed): start a fresh interval
+		m.pid, m.ticks, m.due = pid, ticks, now.Add(time.Duration(n)*time.Minute)
+		return
+	}
+	if now.Before(m.due) {
+		return
+	}
+	used := ticks-m.ticks > idleTicks || m.answering()
+	m.ticks, m.due = ticks, now.Add(time.Duration(n)*time.Minute)
+	if used {
+		return
+	}
+	log.Printf("localai: US-1 Mini idle for %d min: switching it off to save battery", n)
+	if err := m.Set(false); err != nil {
+		log.Printf("localai: auto-off: %v", err)
+	}
+}
+
 // Watch keeps the processes matching the switch until ctx ends.
 func (m *MiniPower) Watch(ctx context.Context) {
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	for {
 		m.enforce()
+		m.autoOff()
 		select {
 		case <-ctx.Done():
 			return
@@ -183,10 +327,11 @@ type MiniStatus struct {
 	Running  bool  `json:"running"`  // llama-server is a process right now (it may still be loading)
 	Memory   int64 `json:"memory"`   // its resident memory in bytes
 	Launcher bool  `json:"launcher"` // m30-mini.sh is alive; without it, switching on does nothing until a reboot
+	IdleMin  int   `json:"idleMin"`  // switches itself off when unused for this many minutes; 0 = never
 }
 
 func (m *MiniPower) Status() MiniStatus {
-	s := MiniStatus{On: m.On()}
+	s := MiniStatus{On: m.On(), IdleMin: m.IdleMin()}
 	for _, rss := range m.models() {
 		s.Running = true
 		s.Memory += rss
@@ -201,18 +346,28 @@ func (m *MiniPower) routes(mux *http.ServeMux, admin func(http.Handler) http.Han
 	})))
 	mux.Handle("PUT /api/localai/mini/power", admin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			On *bool `json:"on"`
+			On      *bool `json:"on"`
+			IdleMin *int  `json:"idleMin"`
 		}
 		if !httpx.Read(w, r, &in) {
 			return
 		}
-		if in.On == nil {
-			httpx.Error(w, http.StatusBadRequest, `send {"on": true} or {"on": false}`)
+		if in.On == nil && in.IdleMin == nil {
+			httpx.Error(w, http.StatusBadRequest, `send {"on": true|false} and/or {"idleMin": minutes}`)
 			return
 		}
-		if err := m.Set(*in.On); err != nil {
-			httpx.Error(w, http.StatusInternalServerError, err.Error())
-			return
+		if in.IdleMin != nil {
+			if err := m.SetIdleMin(*in.IdleMin); err != nil {
+				httpx.Error(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		if in.On != nil {
+			if err := m.Set(*in.On); err != nil {
+				httpx.Error(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			m.resetClock()
 		}
 		httpx.JSON(w, http.StatusOK, m.Status())
 	})))
