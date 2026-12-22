@@ -57,7 +57,7 @@ function US1Card({ us1 }: { us1: US1 }) {
   const score = (n: number) => (n < 0 ? '–' : n.toFixed(1))
   return (
     <Card className="mb-4 flex flex-wrap items-center gap-4 p-5">
-      <Link to="/ai" className="flex min-w-0 flex-1 items-center gap-4">
+      <Link to="/ai" className="flex min-w-0 grow basis-64 items-center gap-4">
         <div className="rounded-2xl bg-white/10 p-3"><Bot className="size-6 text-cyan-200" /></div>
         <div className="min-w-0"><div className="font-semibold">UniSense-1</div><div className="text-sm text-zinc-400">{{ ok: 'Your own AI is ready: chat with it, or pick it in Stocks, Career and Job Hunter', loading: 'Your PC is loading the model, it takes a minute or two', off: 'Your PC is off or US-1 isn’t started: the apps use Claude meanwhile', checking: 'Checking your PC…', none: '', disabled: '' }[us1]}</div></div>
       </Link>

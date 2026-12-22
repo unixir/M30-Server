@@ -14,9 +14,9 @@ export M30_MOVIES=/srv/m30/users/unixir/drive/Movies  # inside the Drive so it c
 export M30_DATA=/srv/m30 TZ=Asia/Kolkata M30_MAX_ACTIVE_TORRENTS=2 M30_MIN_FREE_GB=5
 export M30_JOBHUNTER_DIR=/srv/jobhunter  # the admin panel edits the job hunter's config here
 # Home AI: the LLM (llama-server) on the owner's PC, reached directly over the home Wi-Fi. The PC's firewall
-# lets only this phone in. shortcut: fixed DHCP addresses (PC .100, phone .101); if the router hands out new ones,
+# lets only this phone in. shortcut: fixed DHCP addresses (PC .106, phone .100); if the router hands out new ones,
 # update this and the PC's firewall rule, or reserve both in the router.
-export M30_LOCALAI_URL=http://192.168.0.100:8080 M30_LOCALAI_PC=unixir-pc
+export M30_LOCALAI_URL=http://192.168.0.106:8080 M30_LOCALAI_PC=unixir-pc
 export M30_LOCALAI_MINI_URL=http://127.0.0.1:8081  # US-1 Mini on this phone (m30-mini.sh, Android side)
 while true; do
   pgrep -x sshd >/dev/null || /usr/sbin/sshd
