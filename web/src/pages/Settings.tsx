@@ -141,7 +141,7 @@ function PCSection() {
       <div className="space-y-4">
         {row('us1', 'US-1', 'The big model for chats, stocks, jobs and career.')}
         {row('code', 'US-1 Code', 'The faster coding model, for VS Code and the llama page on the PC.')}
-        <p className="text-xs text-zinc-500">{data.online ? 'One at a time: switching one on switches the other off.' : 'The PC is off, asleep, or its helper isn\'t running.'}</p>
+        <p className="text-xs text-zinc-500">{data.online ? 'One at a time: switching one on switches the other off.' : 'To use these switches, open "M30 model helper" on the PC\'s desktop.'}</p>
       </div>
       <LimitSlider device="pc" />
     </Section>
