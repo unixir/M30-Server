@@ -251,3 +251,6 @@ Settings → "Claude Code token" (admins): paste the output of `claude setup-tok
 
 ## Low-battery alarm (needs `./deploy/deploy.sh` over USB)
 `deploy/phone/m30-battery.sh` (Android side, started by `m30-boot.sh`): below 20 % and not Charging/Full it beeps every 10 s (`tinyplay` with `low-battery.wav` if the ROM has it, else a notification sound, plus a short vibration); stops once charging. `touch /data/srv/battery.alarm.off` mutes it. Untested on the M30: which of the two sound paths works depends on the ROM.
+
+## UniSense-1 page on phones (portrait + landscape)
+Cause of "doesn't fit": the chat grid's single column grew to its widest content (long code line), so the page became wider than the screen and Chrome zoomed it out (tiny text, backdrop cut off). Now `minmax(0,1fr)` + `min-w-0` + wrapping; on phones the chat is Claude-app style (no card, 16 px text, pill composer, rounded bubbles). Short landscape screens (`orientation:landscape` and height ≤ 500 px) hide the page subtitle and size the chat to the screen so the composer stays visible.

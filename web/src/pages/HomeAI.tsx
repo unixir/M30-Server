@@ -384,11 +384,11 @@ export default function HomeAI() {
         <US1Badge h={health} />
         <Button icon={<Plus className="size-4" />} onClick={() => setCur(null)}>New chat</Button>
       </PageHeader>
-      <div className="grid gap-4 md:grid-cols-[15rem_1fr]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4 md:grid-cols-[15rem_minmax(0,1fr)]">
         <Card className="hidden max-h-[calc(100dvh-12rem)] self-start overflow-auto p-2 md:block">
           <ChatList chats={chats} cur={cur} pick={setCur} remove={remove} />
         </Card>
-        <Card className="flex h-[calc(100dvh-17rem)] min-h-96 flex-col p-3 sm:p-4 md:h-[calc(100dvh-12rem)]">
+        <Card className="flex h-[calc(100dvh-17rem)] min-h-96 min-w-0 flex-col p-3 sm:p-4 max-md:h-[calc(100dvh-20rem)] max-md:rounded-none max-md:border-0 max-md:bg-transparent max-md:p-0 max-md:shadow-none max-md:backdrop-blur-none md:h-[calc(100dvh-12rem)] [@media(orientation:landscape)_and_(max-height:500px)]:h-[calc(100dvh-8rem)] [@media(orientation:landscape)_and_(max-height:500px)]:min-h-0">
           {chats.length > 0 && ( // phones: the chat list opens over the page, like Claude's app
             <Button className="mb-2 min-w-0 justify-start md:hidden" icon={<MessagesSquare className="size-4 shrink-0" />} onClick={() => setPicking(true)}>
               <span className="truncate">{chat?.title ?? 'New chat'}</span><span className="ml-auto shrink-0 pl-2 text-xs text-zinc-500">{chats.length} chat{chats.length === 1 ? '' : 's'}</span>
@@ -398,7 +398,7 @@ export default function HomeAI() {
             <Button variant="primary" className="mb-2 w-full" icon={<Plus className="size-4" />} onClick={() => { setCur(null); setPicking(false) }}>New chat</Button>
             <ChatList chats={chats} cur={cur} pick={(id) => { setCur(id); setPicking(false) }} remove={remove} touch />
           </Modal>
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
+          <div className="min-h-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto pr-1 [overflow-wrap:anywhere] max-md:text-[calc(16px*var(--font-scale,1))] max-md:leading-relaxed">
             {!chat ? (
               <Empty icon={<Bot className="size-8" />} title="Chat with your own AI">
                 Runs entirely on {pc}. Long answers take a while: this is a big model on a small GPU. The PC has to be on with UniSense-1 started.
@@ -411,12 +411,12 @@ export default function HomeAI() {
                 <div className="mt-2 whitespace-pre-wrap text-zinc-300">{m.content}</div>
               </details>
             ) : m.role === 'user' ? (
-              <div key={i} className="ml-auto flex w-fit max-w-[85%] flex-col items-end gap-1.5">
+              <div key={i} className="ml-auto flex w-fit min-w-0 max-w-[88%] flex-col items-end gap-1.5">
                 {m.attach && <Chips list={m.attach} />}
-                {m.content && <div className="whitespace-pre-wrap rounded-2xl bg-violet-500/20 px-4 py-2 text-sm">{m.content}</div>}
+                {m.content && <div className="min-w-0 whitespace-pre-wrap rounded-3xl bg-violet-500/20 px-4 py-2.5 text-sm max-md:text-[length:inherit]">{m.content}</div>}
               </div>
             ) : (
-              <div key={i} className="text-sm leading-relaxed text-zinc-200">
+              <div key={i} className="min-w-0 text-sm leading-relaxed text-zinc-200 max-md:text-[length:inherit]">
                 <div className="mb-1 flex items-center gap-1.5 text-xs text-zinc-500"><Bot className="size-3.5" />{m.by === 'mini' ? 'US-1 Mini · on this phone' : `UniSense-1 · on ${pc}`}</div>
                 {m.think && (() => {
                   const thinking = busy && i === chat.msgs!.length - 1 && prog?.steps.at(-1)?.k === 'think'
@@ -456,7 +456,7 @@ export default function HomeAI() {
               placeholder={TOUCH ? 'Message your own AI…' : 'Message your own AI… (Shift+Enter for a new line)'}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !TOUCH && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }}
               onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); add(e.clipboardData.files) } }}
-              className="max-h-60 min-h-11 min-w-0 flex-1 resize-none overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-white/[0.05] px-4 py-2.5 text-sm leading-5 outline-none placeholder:text-zinc-500 focus:border-violet-400/60" />
+              className="max-h-60 min-h-11 min-w-0 flex-1 resize-none overflow-y-auto overscroll-contain rounded-3xl max-md:text-[16px] border border-white/10 bg-white/[0.05] px-4 py-2.5 text-sm leading-5 outline-none placeholder:text-zinc-500 focus:border-violet-400/60" />
             {busy
               ? <Button type="button" onClick={() => stop.current?.abort()} icon={<Square className="size-4" />}>Stop</Button>
               : <Button type="submit" variant="primary" disabled={(!q.trim() && !files.length) || reading} icon={<Send className="size-4" />}>Send</Button>}
