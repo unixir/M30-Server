@@ -45,6 +45,19 @@ const load = (): Chat[] => { try { return JSON.parse(localStorage.getItem(KEY) |
 const CHARS_PER_TOKEN = 3.5 // rough average for English text and code
 const IMG_TOKENS = 700 // about what one 768 px image costs
 const REPLY_ROOM = 1500 // tokens kept free for the answer
+// The Mini reads its prompt at ~12 tokens/s, so 2,000 tokens of history is three minutes of silence before the first word,
+// and it can't be cancelled meanwhile. It is sent only the newest messages that fit this; the page keeps the whole chat.
+const MINI_PROMPT = 1200
+const recent = (msgs: Msg[], budget: number) => {
+  const out: Msg[] = []
+  let n = 0
+  for (const m of [...msgs].reverse()) {
+    n += tokens(m)
+    if (out.length && n > budget) break
+    out.unshift(m)
+  }
+  return out
+}
 const KEEP = 2 // compaction keeps the last question and answer word for word
 const COMPACT_PROMPT = 'Summarize our conversation so far for your own memory: key facts, decisions, names, numbers, what each attached file or image contained, and any open questions. At most 250 words. Reply with the summary only.'
 const IMG_PX = 768 // smaller than Claude's 1568: the PC reads image tokens slowly
@@ -178,7 +191,7 @@ export default function HomeAI() {
         setCur((c) => c ?? list[0]?.id ?? null)
       }
       setChats((cs) => {
-        const keep = (c: Chat) => dirty.current.has(c.id) || (busyRef.current && c.id === cur)
+        const keep = (c: Chat) => dirty.current.has(c.id) || run?.id === c.id || (busyRef.current && c.id === cur)
         const next: Chat[] = cs.filter((c) => keep(c) && !list.some((m) => m.id === c.id)) // new here, not saved yet
         for (const m of list) {
           const old = cs.find((c) => c.id === m.id)
@@ -200,12 +213,12 @@ export default function HomeAI() {
       .catch((e) => { toast((e as Error).message, 'err'); setChats((cs) => cs.filter((c) => c.id !== cur)); setCur(null) })
   }, [cur, chat])
   useEffect(() => { // save what changed here, once no reply is streaming
-    if (busy || !dirty.current.size) return
+    if (busy || run || !dirty.current.size) return
     const ids = [...dirty.current]
     dirty.current.clear()
     for (const id of ids) {
       const c = chats.find((x) => x.id === id)
-      if (!c?.msgs) continue
+      if (!c?.msgs) { dirty.current.add(id); continue } // not loaded (yet): save it later, never drop it
       save(c).catch((e) => { dirty.current.add(id); toast(`Couldn't save the chat: ${(e as Error).message}`, 'err') })
     }
   }, [busy, chats])
@@ -304,13 +317,13 @@ export default function HomeAI() {
     const tick = () => setP({ steps, live: { ...live } })
     try {
       // Too full for this question and its answer: compact the older messages first.
-      if ([...base, mine].reduce((n, m) => n + tokens(m), 0) + REPLY_ROOM > ctx && base.length > KEEP) {
+      if (target !== 'mini' && [...base, mine].reduce((n, m) => n + tokens(m), 0) + REPLY_ROOM > ctx && base.length > KEEP) {
         step('compact')
         base = await compact(srv, base, ac.signal)
         show(base)
       }
       step('connect')
-      const res = await ask(srv, { stream: true, return_progress: true, timings_per_token: true, messages: [...learned(target), ...[...base, mine].map(wire)] }, ac.signal)
+      const res = await ask(srv, { stream: true, return_progress: true, timings_per_token: true, messages: [...learned(target), ...(target === 'mini' ? recent([...base, mine], MINI_PROMPT) : [...base, mine]).map(wire)] }, ac.signal)
       step('read')
       const rd = res.body!.pipeThrough(new TextDecoderStream()).getReader()
       let buf = ''
@@ -345,8 +358,12 @@ export default function HomeAI() {
       const done = run
       run = null
       H.setBusy?.(false); H.setProg?.(null); stop.current = null
-      if (!H.setChats && done) { // the page was closed meanwhile: nothing will save it, so do it here
-        api(`/api/localai/chats/${done.id}`, { method: 'PUT', body: { id: done.id, title: done.title, msgs: done.msgs } }).catch(() => {})
+      if (done) { // always save from the reply's own copy: the page's state may have been rebuilt meanwhile
+        api<ChatMeta>(`/api/localai/chats/${done.id}`, { method: 'PUT', body: { id: done.id, title: done.title, msgs: done.msgs } })
+          .then((m) => { dirty.current.delete(done.id); H.setChats?.((cs) => cs.map((c) => (c.id === done.id ? { ...c, msgs: done.msgs, at: m.at } : c))) })
+          .catch(() => {})
+      }
+      if (!H.setChats && done) {
         if (!ac.signal.aborted) window.dispatchEvent(new CustomEvent('m30:notify', { detail: { title: 'UniSense-1 finished its answer', to: '/ai' } }))
       }
     }
@@ -398,7 +415,7 @@ export default function HomeAI() {
             <Button variant="primary" className="mb-2 w-full" icon={<Plus className="size-4" />} onClick={() => { setCur(null); setPicking(false) }}>New chat</Button>
             <ChatList chats={chats} cur={cur} pick={(id) => { setCur(id); setPicking(false) }} remove={remove} touch />
           </Modal>
-          <div className="min-h-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto pr-1 [overflow-wrap:anywhere] max-md:text-[calc(16px*var(--font-scale,1))] max-md:leading-relaxed">
+          <div className="min-h-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto pr-1 [overflow-wrap:anywhere]">
             {!chat ? (
               <Empty icon={<Bot className="size-8" />} title="Chat with your own AI">
                 Runs entirely on {pc}. Long answers take a while: this is a big model on a small GPU. The PC has to be on with UniSense-1 started.
@@ -413,10 +430,10 @@ export default function HomeAI() {
             ) : m.role === 'user' ? (
               <div key={i} className="ml-auto flex w-fit min-w-0 max-w-[88%] flex-col items-end gap-1.5">
                 {m.attach && <Chips list={m.attach} />}
-                {m.content && <div className="min-w-0 whitespace-pre-wrap rounded-3xl bg-violet-500/20 px-4 py-2.5 text-sm max-md:text-[length:inherit]">{m.content}</div>}
+                {m.content && <div className="min-w-0 whitespace-pre-wrap rounded-3xl bg-violet-500/20 px-4 py-2.5 text-sm">{m.content}</div>}
               </div>
             ) : (
-              <div key={i} className="min-w-0 text-sm leading-relaxed text-zinc-200 max-md:text-[length:inherit]">
+              <div key={i} className="min-w-0 text-sm leading-relaxed text-zinc-200">
                 <div className="mb-1 flex items-center gap-1.5 text-xs text-zinc-500"><Bot className="size-3.5" />{m.by === 'mini' ? 'US-1 Mini · on this phone' : `UniSense-1 · on ${pc}`}</div>
                 {m.think && (() => {
                   const thinking = busy && i === chat.msgs!.length - 1 && prog?.steps.at(-1)?.k === 'think'
@@ -456,7 +473,7 @@ export default function HomeAI() {
               placeholder={TOUCH ? 'Message your own AI…' : 'Message your own AI… (Shift+Enter for a new line)'}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !TOUCH && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }}
               onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); add(e.clipboardData.files) } }}
-              className="max-h-60 min-h-11 min-w-0 flex-1 resize-none overflow-y-auto overscroll-contain rounded-3xl max-md:text-[16px] border border-white/10 bg-white/[0.05] px-4 py-2.5 text-sm leading-5 outline-none placeholder:text-zinc-500 focus:border-violet-400/60" />
+              className="max-h-60 min-h-11 min-w-0 flex-1 resize-none overflow-y-auto overscroll-contain rounded-3xl border border-white/10 bg-white/[0.05] px-4 py-2.5 text-sm leading-5 outline-none placeholder:text-zinc-500 focus:border-violet-400/60" />
             {busy
               ? <Button type="button" onClick={() => stop.current?.abort()} icon={<Square className="size-4" />}>Stop</Button>
               : <Button type="submit" variant="primary" disabled={(!q.trim() && !files.length) || reading} icon={<Send className="size-4" />}>Send</Button>}

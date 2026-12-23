@@ -254,3 +254,8 @@ Settings → "Claude Code token" (admins): paste the output of `claude setup-tok
 
 ## UniSense-1 page on phones (portrait + landscape)
 Cause of "doesn't fit": the chat grid's single column grew to its widest content (long code line), so the page became wider than the screen and Chrome zoomed it out (tiny text, backdrop cut off). Now `minmax(0,1fr)` + `min-w-0` + wrapping; on phones the chat is Claude-app style (no card, 16 px text, pill composer, rounded bubbles). Short landscape screens (`orientation:landscape` and height ≤ 500 px) hide the page subtitle and size the chat to the screen so the composer stays visible.
+
+## UniSense-1: lost answers after leaving the page, Mini prompts
+- **Lost answer (reproduced, fixed):** when the page re-opened during a running reply, its "save what changed" effect ran in the same render, found no chat yet and *cleared* the dirty mark; the 30 s sync then swapped the streaming chat for the server copy (question only), and the finished reply overwrote the saved chat with that. Now: sync never replaces the chat of a running reply, the save effect skips while a reply runs and never drops an id it can't find, and `send()` always saves the finished reply from its own copy.
+- **Mini:** it reads prompts at ~12 tokens/s and llama-server can't cancel a prompt it is reading (mini.log showed a cancelled 1,900-token prompt still holding the slot for 2 min, so retries queued behind it). The Mini is now sent only the newest ~1,200 tokens of the chat (the page keeps the whole chat) and never compacts.
+- The 16 px phone text is gone: sizes follow Settings → Display again.
