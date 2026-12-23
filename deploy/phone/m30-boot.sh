@@ -31,6 +31,7 @@ mnt -o bind /data/srv $D/srv
 printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > $D/etc/resolv.conf
 
 [ -f /data/adb/m30-mini.sh ] && sh /data/adb/m30-mini.sh >/dev/null 2>&1 &  # US-1 Mini; first, as m30cloud needs its key
+[ -f /data/adb/m30-battery.sh ] && sh /data/adb/m30-battery.sh >/dev/null 2>&1 &  # low-battery alarm
 chroot $D /bin/bash -c '/usr/local/bin/m30-start' >> /data/srv/boot.log 2>&1 &
 
 # A tap on the quick-settings tile turned Wi-Fi off once (2026-12-18) and took the phone offline for 2 h.

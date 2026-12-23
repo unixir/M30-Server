@@ -248,3 +248,6 @@ Settings → "Claude Code token" (admins): paste the output of `claude setup-tok
 
 ## US-1 Mini switches itself off when idle
 `MiniPower.autoOff` (in `localai/mini.go`, run by `Watch` every 30 s): every N minutes (Settings → US-1 Mini, default 60, 0 = never; stored in `mini.idle` in the models folder) it checks whether anything used the model since the last check. "Used" is read from the process, so it covers every caller: the llama-server's CPU time grew by more than 3 s, or `/slots` says a request is being answered right now. If not, it does what the switch does (`Set(false)`: flag removed, launcher paused, model stopped, memory freed). Switching on, or changing the interval, starts a fresh interval. Test `TestMiniAutoOff`. This is all in `m30cloud`, so it self-updates (no USB deploy).
+
+## Low-battery alarm (needs `./deploy/deploy.sh` over USB)
+`deploy/phone/m30-battery.sh` (Android side, started by `m30-boot.sh`): below 20 % and not Charging/Full it beeps every 10 s (`tinyplay` with `low-battery.wav` if the ROM has it, else a notification sound, plus a short vibration); stops once charging. `touch /data/srv/battery.alarm.off` mutes it. Untested on the M30: which of the two sound paths works depends on the ROM.

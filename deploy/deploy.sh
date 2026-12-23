@@ -21,6 +21,8 @@ adb push "$(win deploy/phone/m30-start)" /data/local/tmp/m30-start
 adb push "$(win deploy/phone/m30-boot.sh)" /data/local/tmp/m30-boot.sh
 adb push "$(win deploy/phone/m30-mini.sh)" /data/local/tmp/m30-mini.sh
 adb push "$(win deploy/phone/m30-sync)" /data/local/tmp/m30-sync
+adb push "$(win deploy/phone/m30-battery.sh)" /data/local/tmp/m30-battery.sh
+adb push "$(win deploy/phone/low-battery.wav)" /data/local/tmp/low-battery.wav
 # Stop first: the running binary can't be overwritten ("Text file busy"). The supervisor is killed with it.
 adb shell 'su -c "
   pkill -x m30-start; pkill -x m30-sync; pkill -x m30cloud; sleep 3
@@ -33,6 +35,10 @@ adb shell 'su -c "
   cmp -s /data/local/tmp/m30-mini.sh /data/adb/m30-mini.sh || { kill \$(cat /data/srv/models/mini.pid 2>/dev/null) 2>/dev/null; pkill -x llama-server; }
   cp /data/local/tmp/m30-mini.sh /data/adb/m30-mini.sh && chmod 755 /data/adb/m30-mini.sh && mkdir -p /data/srv/models
   kill -0 \$(cat /data/srv/models/mini.pid 2>/dev/null) 2>/dev/null || { sh /data/adb/m30-mini.sh >/dev/null 2>&1 & }
+  # low-battery alarm: restart its loop with the new script
+  pkill -f m30-battery.sh; cp /data/local/tmp/m30-battery.sh /data/adb/m30-battery.sh && cp /data/local/tmp/low-battery.wav /data/adb/low-battery.wav && chmod 755 /data/adb/m30-battery.sh
+  { sh /data/adb/m30-battery.sh >/dev/null 2>&1 & }
+  rm /data/local/tmp/m30-battery.sh /data/local/tmp/low-battery.wav
   rm /data/local/tmp/m30cloud /data/local/tmp/m30-start /data/local/tmp/m30-boot.sh /data/local/tmp/m30-mini.sh /data/local/tmp/m30-sync
   chroot /data/debian /bin/bash -c /usr/local/bin/m30-start >> /data/srv/boot.log 2>&1 &"'
 rm -rf "$OUT"
