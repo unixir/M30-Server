@@ -1,4 +1,5 @@
 import { motion } from 'motion/react'
+import { useState } from 'react'
 import { Bot, Briefcase, BatteryCharging, Flame, GraduationCap, BatteryMedium, Cpu, Film, HardDrive, Image, Magnet, MemoryStick, Sparkles, Thermometer, Timer, Upload } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
@@ -39,21 +40,26 @@ function Stat({ icon, label, value, sub, warn, delay = 0 }: { icon: ReactNode; l
 
 type Run = { at: string; before: number; after: number; kept: boolean; notes?: string; error?: string; tokens: number; reviewed?: number; review?: { app: string; task: string; score: number; problem: string }[] }
 type ImproveModel = { id: string; label: string; online: boolean; history: Run[]; new: Record<string, number> }
-type Improve = { running: boolean; step: string; samples: Record<string, number>; new?: Record<string, number>; history: Run[]; models?: ImproveModel[] }
+type Improve = { running: boolean; step: string; session?: { round: number; times: number; until?: string; stopping?: boolean }; samples: Record<string, number>; new?: Record<string, number>; history: Run[]; models?: ImproveModel[] }
 
 // UniSense-1's status, with the Improve button: Claude reviews everything each of your models (US-1 on the PC, US-1 Mini
 // on this phone) did for the apps and the chat since the last press, grades it and rewrites that model's instructions.
 // Every model that is reachable right now is improved, one after another; US-1 needs the PC on, Mini needs to be switched on.
 function US1Card({ us1 }: { us1: US1 }) {
   const { data: imp, reload } = useApi<Improve>('/api/localai/improve', 5000)
+  const [times, setTimes] = useState(() => localStorage.getItem('improve.times') ?? '1')
+  const [minutes, setMinutes] = useState(() => localStorage.getItem('improve.minutes') ?? '0')
   const examples = Object.values(imp?.samples ?? {}).reduce((a, b) => a + b, 0)
   const models = imp?.models ?? []
   const count = (m: ImproveModel) => Object.values(m.new).reduce((a, b) => a + b, 0)
   const appName: Record<string, string> = { stocks: 'Stocks', jobs: 'Job Hunter', career: 'Career', chat: 'chat' }
   const ready = models.filter((m) => m.online && (examples > 0 || count(m) > 0))
   const improve = async () => {
-    try { await api('/api/localai/improve', { method: 'POST', body: {} }); toast(`Improving ${ready.map((m) => m.label).join(' and ')}: this takes a while, you can leave this page`); reload() } catch (e) { toast((e as Error).message, 'err') }
+    const n = Math.max(1, Math.min(50, Math.floor(Number(times)) || 1)), t = Math.max(0, Math.min(1440, Math.floor(Number(minutes)) || 0))
+    localStorage.setItem('improve.times', String(n)); localStorage.setItem('improve.minutes', String(t))
+    try { await api('/api/localai/improve', { method: 'POST', body: { times: n, minutes: t } }); toast(`Improving ${ready.map((m) => m.label).join(' and ')}: this takes a while, you can leave this page`); reload() } catch (e) { toast((e as Error).message, 'err') }
   }
+  const stopIt = async () => { try { await api('/api/localai/improve', { method: 'DELETE' }); toast('Stopping after the run in progress'); reload() } catch (e) { toast((e as Error).message, 'err') } }
   const score = (n: number) => (n < 0 ? '–' : n.toFixed(1))
   return (
     <Card className="mb-4 flex flex-wrap items-center gap-4 p-5">
@@ -66,9 +72,17 @@ function US1Card({ us1 }: { us1: US1 }) {
         title="Claude reviews and improves every model that is reachable now: US-1 on your PC and US-1 Mini on this phone">
         {imp?.running ? 'Improving…' : 'Improve my models'}
       </Button>
+      {imp?.running
+        ? <Button onClick={stopIt} disabled={imp.session?.stopping} title="No new run starts; the one in progress finishes first">{imp.session?.stopping ? 'Stopping…' : 'Stop'}</Button>
+        : (
+          <div className="flex items-end gap-2 text-xs text-zinc-400" title="Go round your models this many times, and start no new run after this many minutes, whichever comes first. Every run costs about 50-150K Claude tokens per model.">
+            <label className="block">Times<input type="number" min={1} max={50} inputMode="numeric" aria-label="Times to improve" value={times} onChange={(e) => setTimes(e.target.value)} className="mt-1 block h-10 w-16 rounded-xl border border-white/10 bg-white/[0.05] px-2 text-sm text-zinc-100 outline-none focus:border-violet-400/60" /></label>
+            <label className="block">For (min)<input type="number" min={0} max={1440} inputMode="numeric" aria-label="Minutes at most, 0 for no limit" value={minutes} onChange={(e) => setMinutes(e.target.value)} className="mt-1 block h-10 w-20 rounded-xl border border-white/10 bg-white/[0.05] px-2 text-sm text-zinc-100 outline-none focus:border-violet-400/60" /></label>
+          </div>
+        )}
       {imp && (
         <div className="w-full space-y-2 text-xs text-zinc-500">
-          {imp.running && <div className="text-violet-300">{imp.step}</div>}
+          {imp.running && <div className="text-violet-300">{imp.session && imp.session.times > 1 ? `Run ${imp.session.round} of ${imp.session.times}${imp.session.until ? ` · no new run after ${new Date(imp.session.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''} · ` : imp.session?.until ? `No new run after ${new Date(imp.session.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ` : ''}{imp.step}</div>}
           {models.map((m) => {
             const last = m.history.at(-1)
             const fresh = Object.entries(m.new).filter(([, n]) => n > 0)

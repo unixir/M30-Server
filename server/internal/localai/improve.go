@@ -119,6 +119,10 @@ type Improver struct {
 	mu      sync.Mutex
 	running bool
 	step    string
+	stop    bool      // asked to stop after the model run in progress
+	round   int       // this session's current run (1-based) of times
+	times   int       // runs this session will make at most
+	until   time.Time // no new run starts after this (zero = no time limit)
 }
 
 const (
@@ -259,6 +263,10 @@ func (m *Improver) status(w http.ResponseWriter, r *http.Request) {
 	}
 	m.mu.Lock()
 	running, step := m.running, m.step
+	session := map[string]any{"round": m.round, "times": m.times, "stopping": m.stop}
+	if !m.until.IsZero() {
+		session["until"] = m.until.Format(time.RFC3339)
+	}
 	m.mu.Unlock()
 	n := map[string]int{}
 	for app, list := range m.samples() {
@@ -285,29 +293,52 @@ func (m *Improver) status(w http.ResponseWriter, r *http.Request) {
 		models = append(models, one{d.id, d.label, m.online(ctx, d), m.historyOf(d), fresh(d), LoadGuideFor(m.Dir, d.suffix)})
 	}
 	// the top-level fields are US-1's, as before; "models" has every model
-	httpx.JSON(w, 200, map[string]any{"running": running, "step": step, "history": m.history(), "samples": n, "new": fresh(us1), "guide": LoadGuide(m.Dir), "models": models})
+	httpx.JSON(w, 200, map[string]any{"running": running, "step": step, "session": session, "history": m.history(), "samples": n, "new": fresh(us1), "guide": LoadGuide(m.Dir), "models": models})
 }
 
-// start improves every model that is reachable now and has something to learn from, one after another.
+// Limits of one Improve session: how many times it goes round the models, and for how long at most.
+const (
+	maxTimes   = 50
+	maxMinutes = 24 * 60
+)
+
+// reachable lists the models that are up now and have something to learn from (and how many are up at all).
+func (m *Improver) reachable(ctx context.Context, only string) (todo []model, up int) {
+	for _, d := range m.models() {
+		if only != "" && only != d.id {
+			continue
+		}
+		if !m.online(ctx, d) {
+			continue
+		}
+		up++
+		if len(m.samples()) > 0 || len(m.newWorkOf(d)) > 0 {
+			todo = append(todo, d)
+		}
+	}
+	return
+}
+
+// start improves every model that is reachable and has something to learn from, one after another. The body may ask
+// for a session: {"times": N, "minutes": T} goes round the models up to N times and starts no new run after T minutes
+// (whichever comes first; minutes 0 = no time limit). A run in progress is never cut short.
 func (m *Improver) start() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ Model string }
-		_ = json.NewDecoder(r.Body).Decode(&in) // the body is optional: empty = every available model
-		var todo []model
-		reachable := 0
-		for _, d := range m.models() {
-			if in.Model != "" && in.Model != d.id {
-				continue
-			}
-			if !m.online(r.Context(), d) {
-				continue
-			}
-			reachable++
-			if len(m.samples()) > 0 || len(m.newWorkOf(d)) > 0 {
-				todo = append(todo, d)
-			}
+		var in struct {
+			Model   string
+			Times   int
+			Minutes int
 		}
-		if reachable == 0 {
+		_ = json.NewDecoder(r.Body).Decode(&in) // the body is optional: empty = every available model, once
+		if in.Times == 0 {
+			in.Times = 1
+		}
+		if in.Times < 1 || in.Times > maxTimes || in.Minutes < 0 || in.Minutes > maxMinutes {
+			httpx.Error(w, 400, fmt.Sprintf("times must be 1 to %d and minutes 0 (no limit) to %d", maxTimes, maxMinutes))
+			return
+		}
+		todo, up := m.reachable(r.Context(), in.Model)
+		if up == 0 {
 			httpx.Error(w, http.StatusConflict, "None of your models is reachable: UniSense-1 needs your PC on and started, US-1 Mini needs to be switched on in Settings")
 			return
 		}
@@ -321,14 +352,50 @@ func (m *Improver) start() http.HandlerFunc {
 			httpx.Error(w, http.StatusConflict, "already improving")
 			return
 		}
-		m.running, m.step = true, "Starting"
+		m.running, m.step, m.stop, m.round, m.times, m.until = true, "Starting", false, 1, in.Times, time.Time{}
+		if in.Minutes > 0 {
+			m.until = time.Now().Add(time.Duration(in.Minutes) * time.Minute)
+		}
 		m.mu.Unlock()
 		go func() {
-			for _, d := range todo {
-				m.runModel(d)
+			defer m.finish()
+			for round := 1; round <= in.Times; round++ {
+				m.mu.Lock()
+				m.round = round
+				m.mu.Unlock()
+				if round > 1 { // the first round's list was checked above; later ones look again (a model may have gone off)
+					todo, _ = m.reachable(context.Background(), in.Model)
+				}
+				for _, d := range todo {
+					if m.halted() {
+						return
+					}
+					m.runModel(d)
+				}
+				if len(todo) == 0 || m.halted() {
+					return
+				}
 			}
-			m.finish()
 		}()
+		w.WriteHeader(http.StatusAccepted)
+	}
+}
+
+// halted says whether the session must start no new run: it was stopped, or its time is up.
+func (m *Improver) halted() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stop || (!m.until.IsZero() && time.Now().After(m.until))
+}
+
+// stopSession asks a running session to stop once the model run in progress ends.
+func (m *Improver) stopSession() http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		m.mu.Lock()
+		if m.running {
+			m.stop = true
+		}
+		m.mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)
 	}
 }
@@ -342,7 +409,7 @@ func (m *Improver) Busy() bool {
 
 func (m *Improver) finish() {
 	m.mu.Lock()
-	m.running, m.step = false, ""
+	m.running, m.step, m.stop, m.round, m.times, m.until = false, "", false, 0, 0, time.Time{}
 	m.mu.Unlock()
 }
 

@@ -110,6 +110,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 		s.Improve.US1, s.Improve.Mini, s.Improve.MiniKey = s.Upstream, s.Mini, s.MiniKey
 		mux.Handle("GET /api/localai/improve", admin(http.HandlerFunc(s.Improve.status)))
 		mux.Handle("POST /api/localai/improve", admin(s.Improve.start()))
+		mux.Handle("DELETE /api/localai/improve", admin(s.Improve.stopSession()))
 	}
 	mux.Handle("GET /api/localai/info", admin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]string{"pc": s.PC})

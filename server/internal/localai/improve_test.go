@@ -187,3 +187,74 @@ func TestImproveEveryAvailableModel(t *testing.T) {
 		t.Fatalf("nothing reachable: %d", rec.Code)
 	}
 }
+
+func TestImproveSession(t *testing.T) {
+	dir := t.TempDir()
+	pc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" {
+			w.Write([]byte(`{"choices":[{"message":{"content":"answer"}}]}`))
+		}
+	}))
+	defer pc.Close()
+	stocks := filepath.Join(dir, "s.json")
+	AddSample(stocks, Sample{System: "sys", Prompt: "q", Answer: "a"})
+	calls := 0
+	m := &Improver{Dir: dir, Samples: map[string]string{"stocks": stocks}, US1: pc.URL,
+		Claude: func(context.Context, string, string) (string, int, int, error) {
+			calls++
+			time.Sleep(20 * time.Millisecond)
+			return fmt.Sprintf(`{"score": %d, "guide": {"stocks": "rule"}}`, calls), 1, 1, nil
+		}}
+	wait := func() {
+		for range 400 {
+			m.mu.Lock()
+			r := m.running
+			m.mu.Unlock()
+			if !r {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatal("never finished")
+	}
+	press := func(body string) int {
+		rec := httptest.NewRecorder()
+		m.start()(rec, httptest.NewRequest("POST", "/", strings.NewReader(body)))
+		return rec.Code
+	}
+	if press(`{"times": 99}`) != 400 || press(`{"minutes": -1}`) != 400 {
+		t.Fatal("bad limits accepted")
+	}
+	// three times: three runs in the history
+	if c := press(`{"times": 3}`); c != 202 {
+		t.Fatal(c)
+	}
+	wait()
+	if h := len(m.historyOf(m.us1(""))); h != 3 {
+		t.Fatalf("times=3 made %d runs", h)
+	}
+	// a time limit that has already run out: the first run starts, no second one does
+	before := len(m.historyOf(m.us1("")))
+	m.Claude = func(context.Context, string, string) (string, int, int, error) {
+		time.Sleep(1100 * time.Millisecond)
+		return `{"score": 1, "guide": {}}`, 1, 1, nil
+	}
+	press(`{"times": 10, "minutes": 0}`)
+	m.mu.Lock()
+	m.until = time.Now().Add(100 * time.Millisecond)
+	m.mu.Unlock()
+	wait()
+	if n := len(m.historyOf(m.us1(""))) - before; n < 1 || n > 2 {
+		t.Fatalf("time limit: %d runs", n)
+	}
+	// stop: after the run in progress
+	before = len(m.historyOf(m.us1("")))
+	press(`{"times": 10}`)
+	time.Sleep(200 * time.Millisecond)
+	rec := httptest.NewRecorder()
+	m.stopSession()(rec, httptest.NewRequest("DELETE", "/", nil))
+	wait()
+	if n := len(m.historyOf(m.us1(""))) - before; n < 1 || n > 2 {
+		t.Fatalf("stop: %d runs", n)
+	}
+}
