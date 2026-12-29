@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,9 @@ import (
 // python3 runs src like the sandbox does (without its user and limits). Skips the test where Python is too old.
 func python(t *testing.T, src string) (string, int) {
 	t.Helper()
+	if runtime.GOOS == "windows" { // the course is for the phone's Debian: Windows prints \ in paths and has no time zone data
+		t.Skip("the course's outputs are for Linux")
+	}
 	py, err := exec.LookPath(cmp.Or(os.Getenv("M30_PYTHON"), "python3"))
 	if err != nil {
 		t.Skip("no python3 on this machine")
