@@ -44,7 +44,8 @@ adb shell 'su -c "
   cp /data/local/tmp/m30-mini.sh /data/adb/m30-mini.sh && chmod 755 /data/adb/m30-mini.sh && mkdir -p /data/srv/models
   kill -0 \$(cat /data/srv/models/mini.pid 2>/dev/null) 2>/dev/null || { sh /data/adb/m30-mini.sh >/dev/null 2>&1 & }
   # low-battery alarm: restart its loop with the new script
-  pkill -f m30-battery.sh; cp /data/local/tmp/m30-battery.sh /data/adb/m30-battery.sh && cp /data/local/tmp/low-battery.wav /data/adb/low-battery.wav && chmod 755 /data/adb/m30-battery.sh
+  # ^sh: only the loop itself. This whole script is one su command line that names the file too, and must not kill itself.
+  pkill -f ^sh./data/adb/m30-battery.sh; cp /data/local/tmp/m30-battery.sh /data/adb/m30-battery.sh && cp /data/local/tmp/low-battery.wav /data/adb/low-battery.wav && chmod 755 /data/adb/m30-battery.sh
   { sh /data/adb/m30-battery.sh >/dev/null 2>&1 & }
   rm /data/local/tmp/m30-battery.sh /data/local/tmp/low-battery.wav
   rm /data/local/tmp/m30cloud /data/local/tmp/m30-start /data/local/tmp/m30-boot.sh /data/local/tmp/m30-mini.sh /data/local/tmp/m30-sync
