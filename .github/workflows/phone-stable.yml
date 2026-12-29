@@ -1,0 +1,35 @@
+# Keeps a known-good build and brings it back.
+#  Rollback: GitHub > Actions > "Phone stable / rollback" > Run workflow > rollback (works from a phone's browser too).
+#    The phone installs it within about 5 min. Then revert the bad commit, or the next push to master brings it back.
+#  Mark stable: the same button with "mark-stable", or push a tag stable-*. Saves the build now in the "phone" release.
+name: Phone stable / rollback
+on:
+  push:
+    tags: ['stable-*']
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [rollback, mark-stable]
+        default: rollback
+permissions:
+  contents: write
+concurrency:
+  group: phone-build   # never in the middle of a build being published
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ACTION: ${{ inputs.action || 'mark-stable' }}
+    steps:
+      - run: |
+          if [ "$ACTION" = rollback ]; then from=phone-stable to=phone; else from=phone to=phone-stable; fi
+          gh release download "$from" -p m30cloud -p m30cloud.sha256 -p version
+          echo "$(cat m30cloud.sha256)  m30cloud" | sha256sum -c
+          gh release view "$to" >/dev/null 2>&1 || gh release create "$to" --prerelease --title "Phone build: stable" \
+            --notes "The last build marked as good. Rollback copies it to the phone release (phone-stable.yml)."
+          gh release upload "$to" m30cloud m30cloud.sha256 --clobber
+          gh release upload "$to" version --clobber   # last: the phone acts on a new version
+          echo "$ACTION: build $(cat version)" >> "$GITHUB_STEP_SUMMARY"

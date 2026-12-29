@@ -27,6 +27,14 @@ adb push "$(win deploy/phone/low-battery.wav)" /data/local/tmp/low-battery.wav
 adb shell 'su -c "
   pkill -x m30-start; pkill -x m30-sync; pkill -x m30cloud; sleep 3
   B=/data/debian/usr/local/bin
+  # For rollback.sh: the app that ran until now and the database as it is with the app stopped.
+  if [ -f \$B/m30cloud ]; then
+    cp -p \$B/m30cloud \$B/m30cloud.usbprev && cp /data/srv/m30-version /data/srv/m30-version.usbprev
+    mkdir -p /data/srv/m30/backup && rm -f /data/srv/m30/backup/m30cloud.db* && cp -p /data/srv/m30/m30cloud.db* /data/srv/m30/backup/ || {
+      echo Backup failed, nothing was installed: starting the app as it was
+      chroot /data/debian /bin/bash -c /usr/local/bin/m30-start >> /data/srv/boot.log 2>&1 &
+      exit 1; }
+  fi
   cp /data/local/tmp/m30cloud \$B/m30cloud && cp /data/local/tmp/m30-start \$B/m30-start && chmod 755 \$B/m30cloud \$B/m30-start
   cp /data/local/tmp/m30-sync \$B/m30-sync && chmod 755 \$B/m30-sync
   echo '"$(git rev-parse HEAD)"' > /data/srv/m30-version && echo '"$REL_NOW"' > /data/srv/m30-version.usb
