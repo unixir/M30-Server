@@ -98,9 +98,9 @@ const tokens = (m: Msg) => Math.ceil((m.content.length + (m.attach ?? []).reduce
 async function ask(srv: string, body: object, signal: AbortSignal) {
   // Mini is a 2B model at ~3 tokens/s: left to think it can spend its whole answer (an hour) on thinking and write
   // nothing, so thinking is off and the answer is capped.
-  // Sampling is Qwen's advice for answering without thinking; the repetition penalties stop the "*Wait, ...*" loops a
-  // small model falls into at low temperature.
-  if (srv.endsWith('/mini')) body = { max_tokens: 2000, temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5, repeat_penalty: 1.1, ...body, chat_template_kwargs: { enable_thinking: false } }
+  // Sampling was measured on the phone (2026-12-29): calm, with DRY against loops. Strong repetition penalties made it
+  // avoid right words. Keep in step with Endpoint.Ask in localai.go.
+  if (srv.endsWith('/mini')) body = { max_tokens: 2000, temperature: 0.3, top_p: 0.8, top_k: 20, presence_penalty: 0.3, dry_multiplier: 0.5, ...body, chat_template_kwargs: { enable_thinking: false } }
   const res = await fetch(`${srv}/v1/chat/completions`, { method: 'POST', credentials: 'same-origin', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   if (res.status === 401) window.dispatchEvent(new Event('m30:unauthorized'))
   if (!res.ok || !res.body) throw new Error(await res.json().then((j) => j.error?.message ?? j.error).catch(() => res.statusText))
@@ -163,7 +163,7 @@ export default function HomeAI() {
   const { data: info } = useApi<{ pc: string }>(user.admin ? '/api/localai/info' : null)
   // What Improve taught each model for chatting (Claude reviews its chat answers). Mini has its own, it is a different model.
   const { data: imp } = useApi<{ guide?: Record<string, string>; models?: { id: string; guide?: Record<string, string> }[] }>(user.admin ? '/api/localai/improve' : null)
-  const MINI_BASE = 'You are a helpful assistant running on a phone. Answer directly and briefly, without repeating yourself. Use short paragraphs and code blocks. If the user says they are an experienced developer, skip the basics.'
+  const MINI_BASE = 'You are a helpful assistant running on a phone. Answer directly and briefly, without repeating yourself. Use short paragraphs and code blocks. If the user says they are an experienced developer, skip the basics. For anything with numbers, dates or logic, first work it out in short steps, then give the result on the last line. If you are not sure of a fact, say so instead of guessing. Follow the asked format exactly.'
   const learned = (t: string) => { const g = (t === 'pc' ? imp?.guide : imp?.models?.find((m) => m.id === 'mini')?.guide)?.chat?.trim(); const base = t === 'mini' ? [{ role: 'system', content: MINI_BASE }] : []; return g ? [...base, { role: 'system', content: `Extra instructions learned for you (follow them):\n${g}` }] : base }
   const chat = chats.find((c) => c.id === cur)
 

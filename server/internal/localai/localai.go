@@ -195,7 +195,8 @@ func (e Endpoint) Ask(ctx context.Context, system, prompt string, imgs []string,
 	}
 	if e.Name == MiniModel { // a 2B model at ~3 tokens/s can think for an hour and write nothing
 		req["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
-		req["temperature"], req["top_p"], req["top_k"], req["presence_penalty"], req["repeat_penalty"] = 0.7, 0.8, 20, 1.5, 1.1 // Qwen's advice; the penalties stop repetition loops
+		// Measured on the phone 2026-12-29: strong penalties (1.5 / 1.1) made it avoid right words; DRY stops loops without that.
+		req["temperature"], req["top_p"], req["top_k"], req["presence_penalty"], req["dry_multiplier"] = 0.3, 0.8, 20, 0.3, 0.5
 		if maxTokens == 0 {
 			req["max_tokens"] = 2000
 		}
