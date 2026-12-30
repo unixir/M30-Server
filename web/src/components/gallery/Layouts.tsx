@@ -1,9 +1,10 @@
-import { ArrowLeftRight, Download, FlipHorizontal2, FlipVertical2, Images, Plus, RefreshCcw, Save, Trash2 } from 'lucide-react'
+import { ArrowLeftRight, Check, Download, FlipHorizontal2, FlipVertical2, Images, Plus, RefreshCcw, Save, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, uploadFiles } from '../../lib/api'
+import { createPortal } from 'react-dom'
+import { api, bytes, uploadFiles } from '../../lib/api'
 import { plural, timeline, type Item } from '../../lib/gallery'
 import { arrange, even, MAX_PHOTOS, MAX_ZOOM, moveDivider, PLANS, visible, type Crop, type Divider, type Weights } from '../../lib/layout'
-import { Button, cx, IconButton, Spinner, toast } from '../ui'
+import { Button, cx, Modal, Spinner, toast } from '../ui'
 import { PhotoList } from './PhotoList'
 
 const RATIOS = ['1:1', '4:5', '3:4', '2:3', '9:16', '5:4', '4:3', '3:2', '16:9']
@@ -99,6 +100,7 @@ function Arrange({ cells, setCells, shape, setShape, close }: { cells: Cell[]; s
   const [swap, setSwap] = useState(false)
   const [adding, setAdding] = useState<'add' | 'replace'>()
   const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<{ file: File; url: string; saved: boolean }>()
   const items = useMemo(() => cells.map((c) => c.item), [cells])
   const pics = usePictures(items)
   const [W, H] = pixels(shape), gap = (border / 100) * Math.min(W, H)
@@ -210,21 +212,20 @@ function Arrange({ cells, setCells, shape, setShape, close }: { cells: Cell[]; s
     const d = new Date(), two = (n: number) => String(n).padStart(2, '0')
     return new File([b], `Grid_${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}-${two(d.getMinutes())}-${two(d.getSeconds())}.jpg`, { type: 'image/jpeg' })
   }
-  const finish = async (how: 'save' | 'download') => {
+  const finish = async () => {
     setBusy(true)
     try {
-      const f = await make()
-      if (how === 'download') {
-        const a = document.createElement('a')
-        a.href = URL.createObjectURL(f)
-        a.download = f.name
-        a.click()
-        setTimeout(() => URL.revokeObjectURL(a.href), 60_000)
-      } else {
-        toast('Your grid is being saved. It appears in the gallery in about a minute')
-        uploadFiles([f], 'photos/Layouts', () => { api('/api/photos/rescan', { method: 'POST' }).catch(() => { /* the next scan finds it */ }) })
-      }
+      const file = await make()
+      setResult({ file, url: URL.createObjectURL(file), saved: false })
     } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false) }
+  }
+  useEffect(() => () => { if (result?.url) URL.revokeObjectURL(result.url) }, [result?.url])
+  const save = () => {
+    if (!result || result.saved) return
+    setResult({ ...result, saved: true })
+    toast('Saving. In about a minute it is in the library and in “Grid Maker”')
+    // The server puts it into the collection when it finds the file, also if this page is closed by then.
+    uploadFiles([result.file], 'photos/Layouts', () => { api('/api/photos/rescan', { method: 'POST' }).catch(() => { /* the next scan finds it */ }) })
   }
 
   if (adding) return (
@@ -243,8 +244,7 @@ function Arrange({ cells, setCells, shape, setShape, close }: { cells: Cell[]; s
         <h1 className="text-2xl font-bold tracking-tight">Arrange</h1>
         <div className="flex items-center gap-2">
           <Button onClick={close}>Close</Button>
-          <IconButton label="Download" disabled={!ready || busy} onClick={() => finish('download')}><Download className="size-5" /></IconButton>
-          <Button variant="primary" icon={<Save className="size-4" />} loading={busy} disabled={!ready} onClick={() => finish('save')}>Save</Button>
+          <Button variant="primary" icon={<Check className="size-4" />} loading={busy} disabled={!ready} onClick={finish}>Done</Button>
         </div>
       </div>
 
@@ -308,6 +308,19 @@ function Arrange({ cells, setCells, shape, setShape, close }: { cells: Cell[]; s
         </Section>
         <Section title="Shape and resolution"><ShapePicker shape={shape} set={setShape} /></Section>
       </div>
+
+      {createPortal(
+        <Modal open={!!result} onClose={() => setResult(undefined)} title="Your grid is ready">
+          {result && <>
+            <img src={result.url} alt="The finished grid" className="mx-auto max-h-[45dvh] rounded-lg" />
+            <p className="mb-5 mt-2 text-center text-xs text-zinc-400">{W} × {H} · {bytes(result.file.size)}</p>
+            <div className="grid gap-2">
+              <Button variant="primary" className="!h-auto min-h-11 py-2" disabled={result.saved} icon={result.saved ? <Check className="size-4" /> : <Save className="size-4" />} onClick={save}>{result.saved ? 'Saved to the gallery and “Grid Maker”' : 'Save to the gallery and “Grid Maker”'}</Button>
+              <a href={result.url} download={result.file.name} className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-white/10 text-sm font-medium hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-blue-400"><Download className="size-4" />Download</a>
+              <Button onClick={() => setResult(undefined)}>Keep editing</Button>
+            </div>
+          </>}
+        </Modal>, document.body)}
     </div>
   )
 }

@@ -207,6 +207,9 @@ func (s *Service) scanUser(uid int64, name string) error {
 			_ = os.Remove(s.cachePath(k.id, "thumb"))
 			_ = os.Remove(s.cachePath(k.id, "view"))
 		}
+		if err == nil && strings.HasPrefix(rel, gridPrefix) {
+			err = s.collectGrid(uid, sha)
+		}
 		return err
 	})
 	for p, k := range existing {

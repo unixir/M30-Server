@@ -149,3 +149,26 @@ func TestCollectionsLimits(t *testing.T) {
 		t.Fatal("a refused collection was saved anyway:", l)
 	}
 }
+
+func TestGridCollection(t *testing.T) {
+	g := newGallery(t)
+	g.put("ann", "a.jpg", "a")
+	g.put("ann", "Layouts/other.jpg", "not made here")
+	if l := g.cList("ann"); len(l) != 0 {
+		t.Fatal("no grid yet", l)
+	}
+	first := g.put("ann", "Layouts/Grid_1.jpg", "one")
+	g.put("ann", "Layouts/Grid_2.jpg", "two")
+	l := g.cList("ann")
+	if len(l) != 1 || l[0].Name != "Grid Maker" || l[0].Count != 2 {
+		t.Fatal("one collection with both", l)
+	}
+	if b := g.cList("bob"); len(b) != 0 {
+		t.Fatal("bob sees", b)
+	}
+	g.ok("ann", "POST", fmt.Sprintf("/api/collections/%d/remove", l[0].ID), ids(first))
+	g.ScanAll()
+	if l = g.cList("ann"); l[0].Count != 1 {
+		t.Fatal("what was taken out must stay out", l)
+	}
+}

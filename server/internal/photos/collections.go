@@ -134,6 +134,24 @@ func (s *Service) collections(w http.ResponseWriter, r *http.Request) {
 const addPhotos = `INSERT OR IGNORE INTO collection_photos(collection_id,owner_id,sha,added_by,at)
 	SELECT DISTINCT ?,user_id,sha,user_id,? FROM photos WHERE user_id=? AND id IN (SELECT value FROM json_each(?))`
 
+// Photo grids made in the gallery are saved under this name and go into a collection of their own.
+const (
+	gridPrefix     = "Layouts/Grid_"
+	gridCollection = "Grid Maker"
+)
+
+// collectGrid puts a new photo grid into the user's collection for them, and makes that when it isn't there.
+func (s *Service) collectGrid(uid int64, sha string) error {
+	now := time.Now().Unix()
+	if _, err := s.DB.Exec(`INSERT INTO collections(user_id,name,created) SELECT ?,?,?
+		WHERE NOT EXISTS(SELECT 1 FROM collections WHERE user_id=? AND name=?)`, uid, gridCollection, now, uid, gridCollection); err != nil {
+		return err
+	}
+	_, err := s.DB.Exec(`INSERT OR IGNORE INTO collection_photos(collection_id,owner_id,sha,added_by,at)
+		SELECT MIN(id),user_id,?,user_id,? FROM collections WHERE user_id=? AND name=? GROUP BY user_id`, sha, now, uid, gridCollection)
+	return err
+}
+
 func (s *Service) newCollection(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		Name string
