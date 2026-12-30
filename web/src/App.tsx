@@ -4,7 +4,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import Notifier from './components/Notifier'
 import { cx, Progress, Spinner, Toaster } from './components/ui'
-import { api, bytes, clearUploads, useUploads, type User } from './lib/api'
+import { api, bytes, clearUploads, resumeUploads, useUploads, type User } from './lib/api'
 import { useNavTop } from './lib/device'
 import Career from './pages/Career'
 import Code from './pages/Code'
@@ -47,6 +47,8 @@ export default function App() {
     window.addEventListener('m30:unauthorized', onUnauth)
     return () => window.removeEventListener('m30:unauthorized', onUnauth)
   }, [])
+  const me = state?.user && !state.user.guest ? state.user.id : 0
+  useEffect(() => { if (me) return resumeUploads(me) }, [me])
 
   return (
     <>
