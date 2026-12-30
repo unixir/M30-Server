@@ -55,7 +55,7 @@ func (g *gallery) cWant(want int, user, method, url, body string) {
 	}
 }
 
-func TestCListCountCover(t *testing.T) {
+func TestCollectionsListCountCover(t *testing.T) {
 	g := newGallery(t)
 	if l := g.cList("ann"); l == nil || len(l) != 0 {
 		t.Fatal("no collections must be [], not null")
@@ -84,7 +84,7 @@ func TestCListCountCover(t *testing.T) {
 	g.cWant(400, "ann", "PUT", u, fmt.Sprintf(`{"cover":%d}`, b))
 }
 
-func TestCPrivate(t *testing.T) {
+func TestCollectionsPrivate(t *testing.T) {
 	g := newGallery(t)
 	a, b := g.put("ann", "a.jpg", "one"), g.put("bob", "b.jpg", "two")
 	same := g.put("bob", "same.jpg", "one") // the same picture, but bob's own
@@ -104,7 +104,7 @@ func TestCPrivate(t *testing.T) {
 	}
 }
 
-func TestCSurvivesMoveAndDelete(t *testing.T) {
+func TestCollectionsSurvivesMoveAndDelete(t *testing.T) {
 	g := newGallery(t)
 	a := g.put("ann", "a.jpg", "one")
 	c := g.cNew("ann", fmt.Sprintf(`{"name":"x","ids":[%d]}`, a))
@@ -128,7 +128,7 @@ func TestCSurvivesMoveAndDelete(t *testing.T) {
 	}
 }
 
-func TestCLimits(t *testing.T) {
+func TestCollectionsLimits(t *testing.T) {
 	g := newGallery(t)
 	c := g.cNew("ann", `{"name":"`+strings.Repeat("क", 120)+`"}`) // 120 letters, 360 bytes
 	u := fmt.Sprintf("/api/collections/%d", c)
