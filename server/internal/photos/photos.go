@@ -66,6 +66,8 @@ func New(db *sql.DB, data string) *Service {
 
 func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler) {
 	mux.Handle("GET /api/photos", req(http.HandlerFunc(s.list)))
+	mux.Handle("POST /api/photos/favorite", req(http.HandlerFunc(s.favorite)))
+	mux.Handle("GET /api/photos/months", req(http.HandlerFunc(s.months)))
 	mux.Handle("GET /api/photos/{id}/thumb", req(http.HandlerFunc(s.thumb)))
 	mux.Handle("GET /api/photos/{id}/view", req(http.HandlerFunc(s.view)))
 	mux.Handle("POST /api/photos/rescan", req(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -253,50 +255,6 @@ func ParseExifTime(s string) (time.Time, bool) {
 	return t, true
 }
 
-type Photo struct {
-	ID    int64  `json:"id"`
-	Path  string `json:"path"`
-	Taken int64  `json:"taken"`
-	Kind  string `json:"kind"`
-}
-
-// list returns the timeline newest first, one entry per unique file content.
-// Paging: ?before=<taken unix>&beforeId=<id>&limit=N
-func (s *Service) list(w http.ResponseWriter, r *http.Request) {
-	u := auth.FromContext(r.Context())
-	q := r.URL.Query()
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	if limit <= 0 || limit > 500 {
-		limit = 200
-	}
-	before, err := strconv.ParseInt(q.Get("before"), 10, 64)
-	if err != nil {
-		before = 1 << 62
-	}
-	beforeID, err := strconv.ParseInt(q.Get("beforeId"), 10, 64)
-	if err != nil {
-		beforeID = 1 << 62
-	}
-	rows, err := s.DB.Query(`SELECT id,path,taken,kind FROM photos
-		WHERE user_id=? AND id IN (SELECT MIN(id) FROM photos WHERE user_id=? GROUP BY sha)
-		AND (taken<? OR (taken=? AND id<?))
-		ORDER BY taken DESC, id DESC LIMIT ?`, u.ID, u.ID, before, before, beforeID, limit)
-	if err != nil {
-		httpx.Error(w, 500, err.Error())
-		return
-	}
-	defer rows.Close()
-	out := []Photo{}
-	for rows.Next() {
-		var p Photo
-		_ = rows.Scan(&p.ID, &p.Path, &p.Taken, &p.Kind)
-		out = append(out, p)
-	}
-	var total int
-	_ = s.DB.QueryRow(`SELECT COUNT(DISTINCT sha) FROM photos WHERE user_id=?`, u.ID).Scan(&total)
-	httpx.JSON(w, 200, map[string]any{"photos": out, "total": total})
-}
-
 func (s *Service) lookup(w http.ResponseWriter, r *http.Request) (id int64, file, kind string, ok bool) {
 	u := auth.FromContext(r.Context())
 	id, _ = strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -327,7 +285,7 @@ func (s *Service) thumb(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 500, "thumbnail failed")
 		return
 	}
-	w.Header().Set("Cache-Control", "private, max-age=2592000, immutable")
+	w.Header().Set("Cache-Control", "private, no-cache")
 	http.ServeFile(w, r, out)
 }
 
@@ -342,10 +300,11 @@ func (s *Service) view(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 500, "preview failed")
 			return
 		}
-		w.Header().Set("Cache-Control", "private, max-age=2592000, immutable")
+		w.Header().Set("Cache-Control", "private, no-cache")
 		http.ServeFile(w, r, out)
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-cache") // asked for again each time: a hidden photo must not stay in a browser
 	drive.ServeFile(w, r, file, true)
 }
 
