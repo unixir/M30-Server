@@ -98,7 +98,9 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 		relay(mux, admin, "/api/localai/mini", s.Mini, s.MiniKey, "US-1 Mini isn't running on this phone right now", Model+"-mini", off)
 	}
 	if s.Chats != nil {
+		s.Chats.s = s
 		s.Chats.routes(mux, admin)
+		s.Chats.runRoutes(mux, admin)
 	}
 	if s.PCPower != nil {
 		s.PCPower.routes(mux, admin)

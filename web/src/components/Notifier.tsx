@@ -28,13 +28,6 @@ export default function Notifier() {
     setItems((l) => [...l.slice(-2), { key, title, to }])
     setTimeout(() => drop(key), SHOWN_MS)
   }
-  // Pages can raise a banner themselves, e.g. a chat reply that finished after the page was closed.
-  useEffect(() => {
-    const on = (e: Event) => { const d = (e as CustomEvent<{ title: string; to: string }>).detail; if (here.current !== d.to) show(d.title, d.to) }
-    window.addEventListener('m30:notify', on)
-    return () => window.removeEventListener('m30:notify', on)
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
-
   useEffect(() => {
     let off = false
     const poll = async () => {

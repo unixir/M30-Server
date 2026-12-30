@@ -149,7 +149,8 @@ func main() {
 	} else {
 		pcPower = &localai.PCPower{Key: k}
 	}
-	(&localai.Service{PCPower: pcPower, Limits: limits, Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Power: miniPower, Improve: imp, Chats: &localai.Chats{Dir: filepath.Join(us1Dir, "chats"), Work: imp.Work["chat"], MiniWork: imp.MiniWork["chat"]}}).Routes(mux, au.Require)
+	chats := &localai.Chats{Dir: filepath.Join(us1Dir, "chats"), Work: imp.Work["chat"], MiniWork: imp.MiniWork["chat"]}
+	(&localai.Service{PCPower: pcPower, Limits: limits, Upstream: os.Getenv("M30_LOCALAI_URL"), PC: env("M30_LOCALAI_PC", "your PC"), Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY"), Power: miniPower, Improve: imp, Chats: chats}).Routes(mux, au.Require)
 	si.Routes(mux, noGuest)
 	// What the page watches to notify the owner when a background task finishes while they are on another page.
 	var act activity.Registry
@@ -158,6 +159,7 @@ func main() {
 	act.Add("jobs", "Job Hunter", "Job Hunter: the search finished", "/jobs", true, jh.Busy)
 	act.Add("improve", "Improve", "Your models finished improving", "/", true, imp.Busy)
 	act.Add("code", "Code agent", "Code: the agent finished", "/code", true, cs.AgentBusy)
+	act.Add("chat", "UniSense-1", "UniSense-1 finished its answer", "/ai", true, chats.Busy)
 	act.Add("torrents", "Downloads", "A download finished", "/torrents", false, tm.Busy)
 	act.Routes(mux, au.Require)
 	usage.Open(filepath.Join(data, "usage.json")) // AI tokens per day and model, shown in Settings

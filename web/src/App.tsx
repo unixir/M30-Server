@@ -142,7 +142,8 @@ function Shell() {
         </div>
       </aside>
 
-      <main className={cx('min-w-0 flex-1', focus ? 'px-3 pb-6 pt-4 [--gut:0.75rem] md:px-5 md:[--gut:1.25rem]' : navTop ? 'px-4 pb-10 pt-24 [--gut:1rem] md:px-8 md:pt-8 md:[--gut:2rem]' : 'px-4 pb-28 pt-6 [--gut:1rem] md:px-8 md:pb-10 md:pt-8 md:[--gut:2rem]')}>
+      {/* --up, --off, --down: for a page that fills a phone's whole screen (the chat): how far to move up, what the tab bar takes, how far to reach down */}
+      <main className={cx('min-w-0 flex-1', focus ? '[--up:-1rem] [--off:0rem] [--down:-1.5rem] px-3 pb-6 pt-4 [--gut:0.75rem] md:px-5 md:[--gut:1.25rem]' : navTop ? '[--up:0rem] [--off:6rem] [--down:-2.5rem] px-4 pb-10 pt-24 [--gut:1rem] md:px-8 md:pt-8 md:[--gut:2rem]' : '[--up:-1.5rem] [--off:5.75rem] [--down:-1.25rem] px-4 pb-28 pt-6 [--gut:1rem] md:px-8 md:pb-10 md:pt-8 md:[--gut:2rem]')}>
         <AnimatePresence mode="wait">
           <motion.div key={loc.pathname} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.18 }}>
             <Routes location={loc}>

@@ -1,6 +1,7 @@
 package localai
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,6 +24,8 @@ type Chats struct {
 	Dir      string
 	Work     string // US-1's chat answers are logged here for Improve to review ("" = not logged)
 	MiniWork string // the same for US-1 Mini's answers
+	s        *Service        // the models that answer; set by Routes
+	runs     map[string]*run // answers being written, by chat file
 	mu       sync.Mutex
 }
 
@@ -31,6 +34,7 @@ type ChatMeta struct {
 	ID    string    `json:"id"`
 	Title string    `json:"title"`
 	At    time.Time `json:"at"`
+	Busy  bool      `json:"busy,omitempty"` // an answer is being written
 }
 
 var chatID = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
@@ -63,13 +67,16 @@ func (c *Chats) list(w http.ResponseWriter, r *http.Request) {
 	out := []ChatMeta{}
 	ents, _ := os.ReadDir(c.dir(r))
 	for _, e := range ents {
+		if filepath.Ext(e.Name()) != ".json" {
+			continue // a running answer's .run file, or a .tmp left by a crash
+		}
 		b, err := os.ReadFile(filepath.Join(c.dir(r), e.Name()))
 		info, ierr := e.Info()
 		var m ChatMeta
-		if err != nil || ierr != nil || json.Unmarshal(b, &m) != nil || filepath.Ext(e.Name()) != ".json" {
-			continue // a .tmp left by a crash, or a broken file
+		if err != nil || ierr != nil || json.Unmarshal(b, &m) != nil {
+			continue // a broken file
 		}
-		m.At = info.ModTime()
+		m.At, m.Busy = info.ModTime(), c.runs[filepath.Join(c.dir(r), e.Name())] != nil
 		out = append(out, m)
 	}
 	slices.SortFunc(out, func(a, b ChatMeta) int { return b.At.Compare(a.At) }) // newest first
@@ -84,10 +91,18 @@ func (c *Chats) get(w http.ResponseWriter, r *http.Request) {
 	}
 	c.mu.Lock()
 	b, err := os.ReadFile(f)
+	running := c.runs[f] != nil
 	c.mu.Unlock()
 	if err != nil {
 		httpx.Error(w, 404, "no such chat (deleted on another device?)")
 		return
+	}
+	var d chatDoc
+	if !running && bytes.Contains(b, []byte(`"pending":true`)) && json.Unmarshal(b, &d) == nil && len(d.Msgs) > 0 {
+		if m := &d.Msgs[len(d.Msgs)-1]; m.Pending { // nobody works on it any more: say so instead of letting the page wait
+			m.Pending, m.Error = false, "This answer was interrupted."
+			b, _ = json.Marshal(d)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(b)
@@ -115,6 +130,10 @@ func (c *Chats) put(w http.ResponseWriter, r *http.Request) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.runs[f] != nil {
+		httpx.Error(w, 409, "an answer is being written in this chat")
+		return
+	}
 	if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
 		httpx.Error(w, 500, err.Error())
 		return
@@ -140,6 +159,9 @@ func (c *Chats) del(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.mu.Lock()
+	if cur := c.runs[f]; cur != nil {
+		cur.cancel(errDeleted)
+	}
 	err := os.Remove(f)
 	c.mu.Unlock()
 	if err != nil && !os.IsNotExist(err) {

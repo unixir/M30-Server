@@ -210,6 +210,11 @@ function Blocks({ text }: { text: string }) {
           <thead><tr>{rows[0]?.map((c, j) => <th key={j} className="border-b border-white/15 px-2 py-1 font-semibold">{inline(c)}</th>)}</tr></thead>
           <tbody>{rows.slice(1).map((r, k) => <tr key={k}>{r.map((c, j) => <td key={j} className="border-b border-white/5 px-2 py-1 align-top">{inline(c)}</td>)}</tr>)}</tbody>
         </table></div>)
+    } else if (/^\s*>/.test(l)) { // a quote: consecutive > lines, with anything inside
+      const quote: string[] = []
+      for (; i < lines.length && /^\s*>/.test(lines[i]); i++) quote.push(lines[i].replace(/^\s*> ?/, ''))
+      i--
+      out.push(<blockquote key={i} className="my-2 border-l-2 border-violet-400/50 pl-3 text-zinc-300"><Blocks text={quote.join('\n')} /></blockquote>)
     } else if ((m = l.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/))) {
       out.push(
         <div key={i} className="my-0.5 flex gap-2" style={{ paddingLeft: `${Math.min(m[1].length, 8) * 0.5}rem` }}>
@@ -217,7 +222,7 @@ function Blocks({ text }: { text: string }) {
         </div>)
     } else { // a paragraph: lines up to the next blank line or block
       const para = [l] // always takes its first line, so an odd line (a lone "|") can never stall the loop
-      for (i++; i < lines.length && lines[i].trim() && !/^\s*(#{1,6}\s|[-*+]\s|\d+[.)]\s|\|)/.test(lines[i]) && !/^\s*([-*_])\1{2,}\s*$/.test(lines[i]); i++) para.push(lines[i])
+      for (i++; i < lines.length && lines[i].trim() && !/^\s*(>|#{1,6}\s|[-*+]\s|\d+[.)]\s|\|)/.test(lines[i]) && !/^\s*([-*_])\1{2,}\s*$/.test(lines[i]); i++) para.push(lines[i])
       i--
       out.push(<p key={i} className="my-1.5 whitespace-pre-wrap first:mt-0">{inline(para.join('\n'))}</p>)
     }
@@ -225,8 +230,8 @@ function Blocks({ text }: { text: string }) {
   return <>{out}</>
 }
 function inline(s: string): ReactNode[] {
-  return s.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\s][^*\n]*\*)/).map((p, i) =>
+  return s.split(/(`[^`\n]+`|\*\*(?=\S)(?:[^*\n]|\*(?!\*)[^*\n]*\*(?!\*))+\*\*|\*[^*\s][^*\n]*\*)/).map((p, i) =>
     p.length > 2 && p[0] === '`' ? <code key={i} className="rounded bg-white/10 px-1 text-[0.9em]">{p.slice(1, -1)}</code>
-      : p.length > 4 && p.startsWith('**') ? <strong key={i} className="font-semibold text-zinc-100">{p.slice(2, -2)}</strong>
+      : p.length > 4 && p.startsWith('**') ? <strong key={i} className="font-semibold text-zinc-100">{inline(p.slice(2, -2))}</strong>
         : p.length > 2 && p[0] === '*' && p.at(-1) === '*' ? <em key={i}>{p.slice(1, -1)}</em> : p)
 }
