@@ -40,6 +40,8 @@ func TestTabs(t *testing.T) {
 	_, _ = g.DB.Exec(`UPDATE photos SET taken=1000+id`)
 	g.want("ann", "", "ScreenShots/x.png clip.mp4 a.jpg", 3)
 	g.want("ann", "tab=videos", "clip.mp4", 1)
+	g.want("ann", "tab=images", "ScreenShots/x.png a.jpg", 2)
+	g.want("ann", "tab=layouts", "", 0)
 	g.want("ann", "tab=screenshots", "ScreenShots/x.png", 1)
 	_, _ = g.DB.Exec(`UPDATE photos SET taken=5000 WHERE id=?`, a)
 	g.want("ann", "tab=recent", "ScreenShots/x.png clip.mp4 a.jpg", 3)

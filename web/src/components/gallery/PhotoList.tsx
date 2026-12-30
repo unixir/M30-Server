@@ -17,9 +17,10 @@ const ASK: Partial<Record<Doing, { title: (n: string) => string; text: string; y
 const DONE: Partial<Record<Doing, string>> = { delete: 'moved to Recently deleted', purge: 'deleted', hide: 'hidden', restore: 'restored', unhide: 'back in the library', remove: 'removed from the collection' }
 
 /** A grid of photos with selecting, the viewer and every action that is possible there. */
-export function PhotoList({ source, title, buttons, albumId, onChange, onLocked, empty, start }: {
+export function PhotoList({ source, title, buttons, albumId, onChange, onLocked, empty, start, pick }: {
   source: Source; title: (total: number) => ReactNode; buttons?: (reload: () => void) => ReactNode
   albumId?: number; onChange?: () => void; onLocked?: () => void; empty?: ReactNode; start?: ReactNode
+  pick?: { min: number; max: number; done: (l: Item[]) => void } // only choosing photos, in the order they are tapped
 }) {
   const [items, setItems] = useState<Item[]>([])
   const [total, setTotal] = useState(0)
@@ -62,7 +63,8 @@ export function PhotoList({ source, title, buttons, albumId, onChange, onLocked,
   }, [source, fail])
   const reload = useCallback(() => { load() }, [load])
 
-  useEffect(() => { setItems([]); setSelected(undefined); setOpen(undefined); load() }, [load])
+  const picking = !!pick
+  useEffect(() => { setItems([]); setSelected(picking ? new Set() : undefined); setOpen(undefined); load() }, [load, picking])
   const last = items.at(-1)
   useEffect(() => {
     if (!end.current || !more || !last) return
@@ -72,11 +74,11 @@ export function PhotoList({ source, title, buttons, albumId, onChange, onLocked,
   }, [load, more, last])
   useEffect(() => { if (open !== undefined && more && last && open > items.length - 10) load(last) }, [open, items.length, more, last, load])
   useEffect(() => {
-    if (!selected) return
+    if (!selected || picking) return
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape' && !ask && !adding) setSelected(undefined) }
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
-  }, [selected, ask, adding])
+  }, [selected, ask, adding, picking])
 
   const gone = (list: Item[]) => {
     const ids = new Set(list.map((p) => p.id)), rest = items.filter((p) => !ids.has(p.id))
@@ -121,6 +123,12 @@ export function PhotoList({ source, title, buttons, albumId, onChange, onLocked,
     else go(what, list)
   }
   const chosen = selected ? items.filter((p) => selected.has(p.id)) : []
+  const choose = (change: (now: Set<number>) => Set<number>) => setSelected((now) => {
+    if (!now || !pick) return now && change(now)
+    const next = [...change(now)]
+    return new Set(pick.max === 1 ? next.slice(-1) : next.slice(0, pick.max))
+  })
+  const picked = () => pick?.done([...selected ?? []].flatMap((id) => items.find((p) => p.id === id) ?? []))
   const can = (c: Source['can'][number]) => source.can.includes(c)
 
   return (
@@ -133,17 +141,22 @@ export function PhotoList({ source, title, buttons, albumId, onChange, onLocked,
             <IconButton label="Larger pictures" disabled={size === 0} onClick={() => setSize(size - 1)}><ZoomIn className="size-4" /></IconButton>
           </>}
           {!selected && buttons?.(reload)}
-          {items.length > 0 && source.can.some((c) => c !== 'info') && <Button className="!h-9 !rounded-full" onClick={() => setSelected(selected ? undefined : new Set())}>{selected ? 'Cancel' : 'Select'}</Button>}
+          {items.length > 0 && !pick && source.can.some((c) => c !== 'info') && <Button className="!h-9 !rounded-full" onClick={() => setSelected(selected ? undefined : new Set())}>{selected ? 'Cancel' : 'Select'}</Button>}
         </div>
       </div>
       {start}
-      {items.length ? <Grid {...{ items, source, size, setSize, selected }} onSelect={(change) => setSelected((now) => now && change(now))} onOpen={setOpen} />
+      {items.length ? <Grid {...{ items, source, size, setSize, selected }} onSelect={choose} onOpen={setOpen} />
         : !loading && (empty ?? <Empty icon={<Images className="size-8" />} title={source.empty[0]}>{source.empty[1]}</Empty>)}
       <div ref={end} className="grid place-items-center py-6">{loading && <Spinner />}</div>
 
       {selected && createPortal(
         <div role="toolbar" aria-label="Selected photos" className="fixed inset-x-0 bottom-0 z-[45] border-t border-white/10 bg-zinc-900/85 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur-xl">
-          <div className="mx-auto flex max-w-2xl items-center justify-between gap-1">
+          {pick ? (
+            <div className="mx-auto flex max-w-2xl items-center justify-between gap-3">
+              <div aria-live="polite" className="text-sm font-semibold">{selected.size ? `${selected.size} of ${pick.max} chosen` : pick.max > 1 ? `Choose ${pick.min} to ${pick.max} photos` : 'Choose a photo'}</div>
+              <Button variant="primary" disabled={selected.size < pick.min} onClick={picked}>Done</Button>
+            </div>
+          ) : <div className="mx-auto flex max-w-2xl items-center justify-between gap-1">
             {can('fav') && <Tool label="Favourite" disabled={!chosen.length || busy} onClick={() => act('fav', chosen)}><Heart className="size-6" fill={chosen.length && chosen.every((p) => p.fav) ? 'currentColor' : 'none'} /></Tool>}
             {can('add') && <Tool label="Add to" disabled={!chosen.length || busy} onClick={() => act('add', chosen.filter((p) => p.mine !== false))}><FolderPlus className="size-6" /></Tool>}
             {can('cover') && <Tool label="Cover" disabled={chosen.length !== 1 || busy} onClick={() => act('cover', chosen)}><Cover className="size-6" /></Tool>}
@@ -154,7 +167,7 @@ export function PhotoList({ source, title, buttons, albumId, onChange, onLocked,
             {can('hide') && <Tool label="Hide" disabled={!chosen.length || busy} onClick={() => act('hide', chosen)}><EyeOff className="size-6" /></Tool>}
             {can('delete') && <Tool label="Delete" disabled={!chosen.length || busy} onClick={() => act('delete', chosen)}><Trash2 className="size-6" /></Tool>}
             {can('purge') && <Tool label="Delete" disabled={!chosen.length || busy} onClick={() => act('purge', chosen)}><Trash2 className="size-6" /></Tool>}
-          </div>
+          </div>}
         </div>, document.body)}
       <Viewer items={items} index={open} setIndex={setOpen} source={source} act={(a, p) => act(a, [p])} paused={!!ask || !!adding} />
       {createPortal(

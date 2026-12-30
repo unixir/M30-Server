@@ -29,6 +29,10 @@ func tabFilter(tab string, now time.Time) (where string, args []any, ok bool) {
 		return "EXISTS(SELECT 1 FROM photo_favorites f WHERE f.user_id=p.user_id AND f.sha=p.sha)", nil, true
 	case "videos":
 		return "kind='video'", nil, true
+	case "images":
+		return "kind='image'", nil, true
+	case "layouts": // photo grids that were made in the gallery
+		return "path LIKE 'Layouts/%'", nil, true
 	case "screenshots":
 		return "path LIKE '%screenshot%'", nil, true // LIKE ignores upper and lower case
 	case "onthisday":

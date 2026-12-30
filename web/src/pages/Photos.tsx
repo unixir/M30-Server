@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import { useUser } from '../App'
 import { AlbumPage, Collections } from '../components/gallery/Collections'
 import { Hidden } from '../components/gallery/Hidden'
+import { Layouts } from '../components/gallery/Layouts'
 import { PhotoList } from '../components/gallery/PhotoList'
 import { Card, copy, cx, Empty, IconButton, Spinner, toast } from '../components/ui'
 import { api, uploadFiles, useApi } from '../lib/api'
@@ -21,7 +22,7 @@ const TABS: Record<string, [title: string, empty: Source['empty']]> = {
 
 const Title = ({ children, sub }: { children: ReactNode; sub?: ReactNode }) => <><h1 className="truncate text-3xl font-bold tracking-tight">{children}</h1>{sub && <p className="text-sm text-zinc-400">{sub}</p>}</>
 
-/** ?v= is what is open: nothing = library, collections, map, similar, hidden, deleted, a tab, or c<id> for a collection. */
+/** ?v= is what is open: nothing = library, collections, map, similar, layouts, hidden, deleted, a tab, or c<id> for a collection. */
 export default function Photos() {
   const [q, setQ] = useSearchParams()
   const v = q.get('v') ?? ''
@@ -38,6 +39,7 @@ export default function Photos() {
         : v === 'hidden' ? <Hidden />
         : v === 'deleted' ? <Deleted />
         : v === 'similar' ? <Similar />
+        : v === 'layouts' ? <Layouts />
         : TABS[v] ? <Tab key={v} tab={v} />
         : <AlbumPage key={v} id={Number(v.slice(1))} back={() => go('collections')} />}
     </div>

@@ -48,6 +48,7 @@ All three scripts live in `deploy/phone/`. Ports: web + WebDAV `8080`, FTP `2121
   - Sharing: members only use `/api/collections/{id}/photos/{pid}/...`; they get a converted copy without the place unless the owner allows the original. Videos are sent as they are.
   - Map tiles come through the server (`cache/tiles`, at most 200 MB). Places are read 200 photos per scan.
   - Similar photos: `photos.print` (edges and colours of a 128 px version of the original) is made after each scan, up to 2 minutes at a time; the groups are worked out when the page is opened. The limits in `similar.go` were measured on the Windows wallpapers. Screenshots and PNGs must match almost exactly. Videos and byte-identical copies (shown once in the gallery) are not in it.
+  - Photo grids (like Instagram's Layout) are made in the browser: `web/src/lib/layout.ts` has the arithmetic (check it with `node src/lib/layout.check.ts`), `Layouts.tsx` draws the preview and the finished picture with the same code. Saved to `photos/Layouts`.
   - Pictures are `private, no-cache`: a hidden or no longer shared photo must not stay in a browser.
   - **Backup apps must sync one way (phone to server).** With two-way sync, hiding or deleting here could delete the original on the phone.
 - **Drive, Photos, Torrents, Settings, system page:** as in PLAN.md. Photos can be uploaded from the web page (`photos/Uploads`).
