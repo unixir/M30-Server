@@ -275,3 +275,5 @@ Cause of "doesn't fit": the chat grid's single column grew to its widest content
 
 ## Improve sessions (times and minutes)
 Home → UniSense-1 card: next to "Improve my models", **Times** (1-50) and **For (min)** (0 = no limit). `POST /api/localai/improve {times, minutes}` goes round the reachable models up to *times* times and starts no new run after *minutes* (a run in progress is never cut short); **Stop** (`DELETE /api/localai/improve`) does the same on demand. The card shows "Run 2 of 5 · no new run after 14:35". Later rounds re-check which models are up. Each run costs ~50-150K Claude tokens per model, so keep Times small. Test `TestImproveSession`.
+
+- **Home AI, "network error" in the middle of an answer (30 Dec 2026):** a quiet stream (model paused by the heat guard, busy, or reading) was dropped after about a minute. `localai/alive.go` now sends a comment line every 15 s to pages that ask for `text/event-stream`; a late error goes into the stream.

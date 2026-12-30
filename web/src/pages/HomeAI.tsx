@@ -95,13 +95,13 @@ async function readFile(f: File, vision: boolean): Promise<Attach> {
 const tokens = (m: Msg) => Math.ceil((m.content.length + (m.attach ?? []).reduce((n, a) => n + (a.text?.length ?? 0) + 40, 0)) / CHARS_PER_TOKEN)
   + (m.attach ?? []).filter((a) => a.url).length * IMG_TOKENS + 8
 
-async function ask(srv: string, body: object, signal: AbortSignal) {
+async function ask(srv: string, body: object, signal: AbortSignal, accept = 'application/json') { // for a stream the server sends signs of life
   // Mini is a 2B model at ~3 tokens/s: left to think it can spend its whole answer (an hour) on thinking and write
   // nothing, so thinking is off and the answer is capped.
   // Sampling was measured on the phone (2026-12-29): calm, with DRY against loops. Strong repetition penalties made it
   // avoid right words. Keep in step with Endpoint.Ask in localai.go.
   if (srv.endsWith('/mini')) body = { max_tokens: 2000, temperature: 0.3, top_p: 0.8, top_k: 20, presence_penalty: 0.3, dry_multiplier: 0.5, ...body, chat_template_kwargs: { enable_thinking: false } }
-  const res = await fetch(`${srv}/v1/chat/completions`, { method: 'POST', credentials: 'same-origin', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  const res = await fetch(`${srv}/v1/chat/completions`, { method: 'POST', credentials: 'same-origin', signal, headers: { 'Content-Type': 'application/json', Accept: accept }, body: JSON.stringify(body) })
   if (res.status === 401) window.dispatchEvent(new Event('m30:unauthorized'))
   if (!res.ok || !res.body) throw new Error(await res.json().then((j) => j.error?.message ?? j.error).catch(() => res.statusText))
   return res
@@ -323,7 +323,7 @@ export default function HomeAI() {
         show(base)
       }
       step('connect')
-      const res = await ask(srv, { stream: true, return_progress: true, timings_per_token: true, messages: [...learned(target), ...(target === 'mini' ? recent([...base, mine], MINI_PROMPT) : [...base, mine]).map(wire)] }, ac.signal)
+      const res = await ask(srv, { stream: true, return_progress: true, timings_per_token: true, messages: [...learned(target), ...(target === 'mini' ? recent([...base, mine], MINI_PROMPT) : [...base, mine]).map(wire)] }, ac.signal, 'text/event-stream')
       step('read')
       const rd = res.body!.pipeThrough(new TextDecoderStream()).getReader()
       let buf = ''
@@ -336,7 +336,7 @@ export default function HomeAI() {
         for (const l of lines) {
           if (!l.startsWith('data: ') || l === 'data: [DONE]') continue
           const j = JSON.parse(l.slice(6))
-          if (j.error) throw new Error(j.error.message ?? String(j.error))
+          if (j.error) throw new Error(j.error.message ?? String(j.error)) // also from our own server, when it had already begun the answer
           const d = j.choices?.[0]?.delta ?? {}
           const t = j.timings, p = j.prompt_progress
           if (p) { live.pct = p.total > p.cache ? Math.round(((p.processed - p.cache) / (p.total - p.cache)) * 100) : 100 }

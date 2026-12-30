@@ -61,7 +61,7 @@ func relay(mux *http.ServeMux, admin func(http.Handler) http.Handler, prefix, up
 		log.Printf("localai: %v", err)
 		httpx.Error(w, http.StatusBadGateway, offline)
 	}
-	strip := http.StripPrefix(prefix, rp)
+	strip := http.StripPrefix(prefix, keepAlive(rp, quiet))
 	fwd := admin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if off != nil && off() {
 			httpx.Error(w, http.StatusConflict, "US-1 Mini is switched off. Turn it on in Settings.")
