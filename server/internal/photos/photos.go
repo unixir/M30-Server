@@ -63,6 +63,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 		s.Trigger()
 		w.WriteHeader(http.StatusAccepted)
 	})))
+	s.collectionRoutes(mux, req)
 }
 
 // Trigger asks the indexer to rescan soon (coalesces bursts, e.g. a phone syncing 500 photos).
