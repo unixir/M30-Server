@@ -1,6 +1,6 @@
 import { ArrowUp, Bot, Brain, Check, ChevronRight, FileText, Globe, Info, MessagesSquare, MoreVertical, PencilLine, Plus, RotateCcw, Shrink, Square, SquareTerminal, Trash2, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { Navigate } from 'react-router-dom'
+import { Navigate, useLocation } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, cx, IconButton, Md, Modal, Progress, Spinner, toast } from '../components/ui'
 import { api, ApiError, shrink, useApi, useUS1 } from '../lib/api'
@@ -64,7 +64,8 @@ function withOut(msgs: Msg[], o: Out): Msg[] {
 export default function HomeAI() {
   const { user } = useUser()
   const [chats, setChats] = useState<Chat[]>([])
-  const [cur, setCur] = useState<string | null>(null)
+  const loc = useLocation()
+  const [cur, setCur] = useState<string | null>(() => loc.state?.chat ?? null) // another page can open a chat (Python: Explain)
   const [q, setQ] = useState(() => localStorage.getItem('homeai.draft') ?? '') // phones throw tabs away: what was typed stays
   // Which model answers: US-1 on the PC, or US-1 Mini on this phone (small and weaker, but always on).
   const [target, setTarget] = useState<'pc' | 'mini'>(() => (localStorage.getItem('homeai.target') === 'mini' ? 'mini' : 'pc'))
@@ -330,7 +331,7 @@ export default function HomeAI() {
               ) : m.role === 'user' ? (
                 <div key={i} className="ml-auto flex w-fit min-w-0 max-w-[88%] flex-col items-end gap-1.5">
                   {m.attach && <Chips list={m.attach} />}
-                  {m.content && <div className="min-w-0 whitespace-pre-wrap rounded-3xl bg-[#2b2b2b] px-4 py-2.5">{m.content}</div>}
+                  {m.content && <div className="min-w-0 max-w-full whitespace-pre-wrap rounded-3xl bg-[#2b2b2b] px-4 py-2.5">{m.content.includes('```') ? <Md text={m.content} /> : m.content}</div>}
                 </div>
               ) : (
                 <div key={i} className="flex min-w-0 flex-col gap-5">

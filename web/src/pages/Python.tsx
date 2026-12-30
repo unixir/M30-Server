@@ -1,9 +1,10 @@
-import { CheckCircle2, ChevronLeft, ChevronRight, Circle, CircleDot, Flame, ListChecks, Menu, PanelLeftClose, Play, RotateCcw, Target, Trophy } from 'lucide-react'
+import { Bot, CheckCircle2, ChevronLeft, ChevronRight, Circle, CircleDot, Flame, ListChecks, Menu, PanelLeftClose, Play, RotateCcw, Target, Trophy } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Navigate, NavLink, useNavigate, useParams } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, Card, cx, Md, PageHeader, Progress, Spinner, toast } from '../components/ui'
 import { api, useApi } from '../lib/api'
+import { newId, post } from '../lib/chatrun'
 import { enqueue, flush, get, loose, normalize, put, queued } from '../lib/pyoffline'
 
 // The Python course: a sidebar of topics with progress dots, short lessons in the style of w3schools (examples you
@@ -215,7 +216,7 @@ function TopicPage({ id, data, refresh }: { id: string; data: Overview; refresh:
         <h1 className="text-3xl font-bold tracking-tight">{tv.title}</h1>
         <Dot s={tv.status} />
       </div>
-      <Card className="p-5 sm:p-6"><Lesson md={tv.lesson} tryIt /></Card>
+      <Card className="p-5 sm:p-6"><Lesson md={tv.lesson} tryIt topic={tv.title} /></Card>
       <Quiz tv={tv} record={record} retryQuiz={retryQuiz} refresh={refresh} />
       <div className="mt-6">{prevNext}</div>
     </div>
@@ -293,11 +294,25 @@ function Text({ text }: { text: string }) {
     : <div key={i} className="text-[0.95rem] leading-relaxed text-zinc-300"><Md text={p.lines.join('\n')} /></div>)}</>
 }
 
-function Lesson({ md, tryIt }: { md: string; tryIt?: boolean }) {
-  return <div className="lesson space-y-1">{blocks(md).map((b, i) => b.t === 'text' ? <Text key={i} text={b.text} /> : <Example key={i} b={b} tryIt={tryIt} />)}</div>
+/** Opens a new UniSense-1 chat in which US-1 explains this code. */
+function Explain({ code, out, topic, className }: { code: string; out?: string; topic?: string; className?: string }) {
+  const { user } = useUser()
+  const nav = useNavigate()
+  if (!user.admin) return null
+  const go = () => {
+    const id = newId()
+    const text = `Explain this Python code to me in depth, so that I really understand it${topic ? ` (it's from the lesson "${topic}")` : ''}.\n\n\`\`\`python\n${code.trimEnd()}\n\`\`\`${out ? `\n\nIt prints:\n\n\`\`\`\n${out.trimEnd()}\n\`\`\`` : ''}\n\nFirst say in one sentence what it does. Then go through it step by step: what each part does, why it's written that way, and which values the variables have while it runs. Then show the mistakes people often make with it. End with one small exercise for me, without the solution.`
+    post({ user: user.id, id, key: newId(), title: `Explain: ${topic ?? code.trim().split('\n')[0]}`.slice(0, 60), by: 'pc', system: '', web: localStorage.getItem('homeai.web') !== '0', msg: { role: 'user', content: text } })
+    nav('/ai', { state: { chat: id } })
+  }
+  return <button type="button" onClick={go} title="US-1 explains this code in a new chat" className={cx('inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-violet-500/80 px-2.5 py-1 text-xs font-semibold text-white hover:bg-violet-500', className)}><Bot className="size-3.5" />Explain</button>
 }
 
-function Example({ b, tryIt }: { b: Extract<Block, { t: 'code' }>; tryIt?: boolean }) {
+function Lesson({ md, tryIt, topic }: { md: string; tryIt?: boolean; topic?: string }) {
+  return <div className="lesson space-y-1">{blocks(md).map((b, i) => b.t === 'text' ? <Text key={i} text={b.text} /> : <Example key={i} b={b} tryIt={tryIt} topic={topic} />)}</div>
+}
+
+function Example({ b, tryIt, topic }: { b: Extract<Block, { t: 'code' }>; tryIt?: boolean; topic?: string }) {
   const [open, setOpen] = useState(false)
   const lang = b.info.split(' ')[0] || 'text'
   const runnable = tryIt && b.info === 'python'
@@ -305,9 +320,12 @@ function Example({ b, tryIt }: { b: Extract<Block, { t: 'code' }>; tryIt?: boole
     <div className="my-3 overflow-hidden rounded-2xl border border-white/10 bg-black/30">
       <div className="flex items-center justify-between bg-white/[0.06] px-3 py-1.5 text-xs text-zinc-400">
         <span>{b.info === 'output' ? 'Output' : lang === 'python' ? 'Example' : lang}</span>
-        {runnable && <button type="button" onClick={() => setOpen((o) => !o)} className="cursor-pointer rounded-md bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-400">{open ? 'Close editor' : 'Try it Yourself »'}</button>}
+        <span className="flex items-center gap-2">
+          {tryIt && lang === 'python' && !open && <Explain code={b.body} out={b.out} topic={topic} />}
+          {runnable && <button type="button" onClick={() => setOpen((o) => !o)} className="cursor-pointer rounded-md bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-400">{open ? 'Close editor' : 'Try it Yourself »'}</button>}
+        </span>
       </div>
-      {open ? <TryIt code={b.body} out={b.out} /> : <pre className="overflow-x-auto p-3 text-[13px] leading-relaxed"><code>{highlight(b.body, lang)}</code></pre>}
+      {open ? <TryIt code={b.body} out={b.out} topic={topic} /> : <pre className="overflow-x-auto p-3 text-[13px] leading-relaxed"><code>{highlight(b.body, lang)}</code></pre>}
       {b.out !== undefined && !open && (
         <div className="border-t border-white/10 bg-white/[0.03] px-3 py-2">
           <div className="text-[11px] uppercase tracking-wide text-zinc-500">Result</div>
@@ -330,7 +348,7 @@ function Output({ r }: { r: RunResult }) {
 }
 
 /** "Try it Yourself": the example in an editor, run on the M30 in the sandbox. */
-function TryIt({ code, out }: { code: string; out?: string }) {
+function TryIt({ code, out, topic }: { code: string; out?: string; topic?: string }) {
   const [src, setSrc] = useState(code)
   const [ran, setRan] = useState<RunResult | null>(null)
   const [busy, setBusy] = useState(false)
@@ -345,6 +363,7 @@ function TryIt({ code, out }: { code: string; out?: string }) {
       <div className="flex gap-2">
         <Button variant="primary" loading={busy} icon={<Play className="size-4" />} onClick={run}>Run</Button>
         <Button icon={<RotateCcw className="size-4" />} onClick={() => { setSrc(code); setRan(null) }}>Reset</Button>
+        <Explain code={src} out={src === code ? out : undefined} topic={topic} className="ml-auto" />
       </div>
       {ran && <Output r={ran} />}
     </div>
@@ -507,7 +526,7 @@ function Question({ n, q, topic, record, refresh }: { n: number; q: QView; topic
         </div>
       ) : (
         <div className="space-y-2">
-          <div className="text-xs text-zinc-500">Your answer</div>
+          <div className="flex items-center justify-between text-xs text-zinc-500">Your answer{q.given && <Explain code={q.given} />}</div>
           <pre className="overflow-x-auto rounded-xl bg-black/30 p-3 text-[13px]"><code>{highlight(q.given ?? '', 'python')}</code></pre>
           {res && res.output && !q.correct && <><div className="text-xs text-zinc-500">What the tests said</div><pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded-xl bg-rose-500/[0.07] p-3 text-xs text-rose-100">{res.output}</pre></>}
           {res?.timedOut && <p className="text-xs text-rose-300">It ran too long and was stopped (an endless loop?).</p>}
@@ -517,7 +536,7 @@ function Question({ n, q, topic, record, refresh }: { n: number; q: QView; topic
       {!open && (
         <div className="mt-3 space-y-2 border-t border-white/10 pt-3 text-sm">
           {q.kind === 'code' && q.model && <>
-            <div className="text-xs text-zinc-500">A good answer</div>
+            <div className="flex items-center justify-between text-xs text-zinc-500">A good answer<Explain code={q.model} /></div>
             <pre className="overflow-x-auto rounded-xl bg-black/30 p-3 text-[13px]"><code>{highlight(q.model, 'python')}</code></pre>
           </>}
           {q.explain && <div className="text-zinc-300"><Md text={q.explain} /></div>}
