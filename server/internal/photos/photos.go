@@ -49,10 +49,16 @@ type Service struct {
 	Data    string
 	trigger chan struct{}
 	thumbMu sync.Mutex // one conversion at a time; the phone's CPU is the bottleneck
+
+	CheckPassword    func(name, password string) bool // the account password, needed to set the hidden folder's
+	moveMu           sync.Mutex                       // held while files move between the timeline and the vault
+	tryMu            sync.Mutex
+	unlocks          unlocks
+	started, emptied time.Time
 }
 
 func New(db *sql.DB, data string) *Service {
-	return &Service{DB: db, Data: data, trigger: make(chan struct{}, 1)}
+	return &Service{DB: db, Data: data, trigger: make(chan struct{}, 1), started: time.Now()}
 }
 
 func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler) {
@@ -64,6 +70,8 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 		w.WriteHeader(http.StatusAccepted)
 	})))
 	s.collectionRoutes(mux, req)
+	s.vaultRoutes(mux, req)
+	s.hiddenRoutes(mux, req)
 }
 
 // Trigger asks the indexer to rescan soon (coalesces bursts, e.g. a phone syncing 500 photos).
@@ -78,6 +86,7 @@ func (s *Service) Trigger() {
 func (s *Service) Run(ctx context.Context) {
 	tick := time.NewTicker(10 * time.Minute)
 	defer tick.Stop()
+	s.recoverVault()
 	s.ScanAll()
 	for {
 		select {
@@ -88,6 +97,7 @@ func (s *Service) Run(ctx context.Context) {
 			time.Sleep(15 * time.Second) // let a sync burst finish
 		}
 		s.ScanAll()
+		s.emptyOld(time.Now())
 	}
 }
 
@@ -164,6 +174,18 @@ func (s *Service) scanUser(uid int64, name string) error {
 			return nil
 		}
 		taken := TakenAt(p, kind, info.ModTime())
+		s.moveMu.Lock()
+		defer s.moveMu.Unlock()
+		if !exists(p) { // hidden or deleted while it was being read
+			return nil
+		}
+		if s.isHidden(uid, sha) { // a backup app sent a hidden photo again
+			if err := s.putAway(vaulted{uid: uid, user: name, box: hidden, path: rel, sha: sha, kind: kind,
+				size: info.Size(), mtime: info.ModTime().Unix(), taken: taken.Unix()}); err != nil {
+				log.Printf("photos: hide again: %v", err)
+			}
+			return nil
+		}
 		_, err = s.DB.Exec(`INSERT INTO photos(user_id,path,size,mtime,taken,kind,sha) VALUES(?,?,?,?,?,?,?)
 			ON CONFLICT(user_id,path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime,
 			taken=excluded.taken, kind=excluded.kind, sha=excluded.sha`,
@@ -172,9 +194,7 @@ func (s *Service) scanUser(uid int64, name string) error {
 	})
 	for p, k := range existing {
 		if !seen[p] {
-			_, _ = s.DB.Exec(`DELETE FROM photos WHERE id=?`, k.id)
-			_ = os.Remove(s.cachePath(k.id, "thumb"))
-			_ = os.Remove(s.cachePath(k.id, "view"))
+			s.dropIndex(k.id, p)
 		}
 	}
 	return err

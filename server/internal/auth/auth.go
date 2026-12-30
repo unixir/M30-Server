@@ -242,6 +242,9 @@ func (s *Service) verify(name, password string) *User {
 	return &u
 }
 
+// CheckPassword reports whether password is the account's own.
+func (s *Service) CheckPassword(name, password string) bool { return s.verify(name, password) != nil }
+
 // Basic authenticates HTTP Basic credentials (WebDAV clients) with a short in-memory cache.
 func (s *Service) Basic(name, password string) *User {
 	key := hashToken(name + "\x00" + password)

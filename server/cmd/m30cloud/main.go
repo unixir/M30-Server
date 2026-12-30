@@ -77,6 +77,7 @@ func main() {
 
 	ph := photos.New(db, data)
 	au := &auth.Service{DB: db, OnUser: func(name string) { drive.MakeHome(data, name) }}
+	ph.CheckPassword = au.CheckPassword
 	dr := &drive.Handler{Data: data, OnChange: func(_, rel string) {
 		if strings.HasPrefix(rel, "photos/") {
 			ph.Trigger()
