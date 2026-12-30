@@ -41,6 +41,14 @@ All three scripts live in `deploy/phone/`. Ports: web + WebDAV `8080`, FTP `2121
 ## What the app does now
 
 - **Auth:** accounts, bcrypt, cookie sessions, login limiter (10 failures per IP per 15 min), Origin check.
+- **Photo gallery (Dec 2026)**, `server/internal/photos`, `web/src/components/gallery`, looks like the iPhone's:
+  - A `photos` row is only an index (deleted and made again when a file moves), so favourites, collections, hidden and deleted are stored by **(user, sha)**.
+  - Hidden and deleted files live in `<data>/photos-vault/<user id>/`, outside the user's home, so Drive and WebDAV can't show them. `photo_vault.state` is written before each rename and unfinished moves are completed at the start (`recoverVault`). Recently deleted empties after 30 days, never in the first hour after a start (wrong clock).
+  - Hidden folder: own password, cookie for 5 idle minutes, 5 tries then 15 minutes pause; a forgotten one is replaced with the account password. A hidden photo that a backup app uploads again is hidden again (same sha only).
+  - Sharing: members only use `/api/collections/{id}/photos/{pid}/...`; they get a converted copy without the place unless the owner allows the original. Videos are sent as they are.
+  - Map tiles come through the server (`cache/tiles`, at most 200 MB). Places are read 200 photos per scan.
+  - Pictures are `private, no-cache`: a hidden or no longer shared photo must not stay in a browser.
+  - **Backup apps must sync one way (phone to server).** With two-way sync, hiding or deleting here could delete the original on the phone.
 - **Drive, Photos, Torrents, Settings, system page:** as in PLAN.md. Photos can be uploaded from the web page (`photos/Uploads`).
 - **Torrents:** a finished torrent **stops at once (no seeding)**. If the folder holds a video it moves into Movies; otherwise it stays in `incoming/` and the row says so. A torrent that is *paused* when it finishes still needs Resume. Leftover `<file>.part` names (the storage renames each file as it completes, but a torrent dropped right at completion can miss that) are renamed when it finishes, so the video is found (fixed 2026-12-12 after "We Live In Time" was left in `incoming/` as `.mkv.part`).
 - **Movies:** library from `M30_MOVIES`. **Short VLC links** `http://<ip>:8080/v/<8-char code>` (HMAC of the path; the long `/stream/<token>/...` links still work). Seek works, no transcoding.

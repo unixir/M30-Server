@@ -1,164 +1,150 @@
-import { AnimatePresence, motion } from 'motion/react'
-import { ChevronLeft, ChevronRight, Download, Images, Play, RefreshCw, Smartphone, Upload, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronLeft, Images, RefreshCw, Smartphone, Upload } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useUser } from '../App'
-import { Button, Card, copy, Empty, IconButton, PageHeader, Spinner, toast } from '../components/ui'
-import { api, fileUrl, uploadFiles, type Photo } from '../lib/api'
+import { AlbumPage, Collections } from '../components/gallery/Collections'
+import { Hidden } from '../components/gallery/Hidden'
+import { PhotoList } from '../components/gallery/PhotoList'
+import { Card, copy, cx, Empty, IconButton, Spinner, toast } from '../components/ui'
+import { api, uploadFiles, useApi } from '../lib/api'
+import { fixedSource, plural, timeline, vaultSource, type Point, type Source } from '../lib/gallery'
 
-const PAGE = 200
+const MapView = lazy(() => import('../components/gallery/MapView'))
+type Month = { year: number; month: number; count: number; cover: number; last: number }
+const TABS: Record<string, [title: string, empty: Source['empty']]> = {
+  favorites: ['Favourites', ['No favourites yet', 'Tap the heart on a photo you love.']],
+  recent: ['Recently added', ['Nothing here yet', '']],
+  onthisday: ['On this day', ['Nothing from this day', 'Photos taken on today’s date in earlier years show up here.']],
+  videos: ['Videos', ['No videos yet', '']],
+  screenshots: ['Screenshots', ['No screenshots yet', '']],
+}
 
+const Title = ({ children, sub }: { children: ReactNode; sub?: ReactNode }) => <><h1 className="truncate text-3xl font-bold tracking-tight">{children}</h1>{sub && <p className="text-sm text-zinc-400">{sub}</p>}</>
+
+/** ?v= is what is open: nothing = library, collections, map, hidden, deleted, a tab, or c<id> for a collection. */
 export default function Photos() {
-  const { user } = useUser()
-  const [photos, setPhotos] = useState<Photo[]>([])
-  const [total, setTotal] = useState(0)
-  const [done, setDone] = useState(false)
-  const [loading, setLoading] = useState(false)
-  const [open, setOpen] = useState<number>()
-  const sentinel = useRef<HTMLDivElement>(null)
-  const fileInput = useRef<HTMLInputElement>(null)
-  const loadingRef = useRef(false)
-
-  const load = useCallback(async (reset = false) => {
-    if (loadingRef.current) return
-    loadingRef.current = true
-    setLoading(true)
-    try {
-      const last = reset ? undefined : photos[photos.length - 1]
-      const qs = last ? `&before=${last.taken}&beforeId=${last.id}` : ''
-      const r = await api<{ photos: Photo[]; total: number }>(`/api/photos?limit=${PAGE}${qs}`)
-      setPhotos((p) => (reset ? r.photos : [...p, ...r.photos]))
-      setTotal(r.total)
-      setDone(r.photos.length < PAGE)
-    } catch (e) {
-      toast((e as Error).message, 'err')
-    } finally {
-      loadingRef.current = false
-      setLoading(false)
-    }
-  }, [photos])
-
-  useEffect(() => { load(true) }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    const el = sentinel.current
-    if (!el || done) return
-    const io = new IntersectionObserver((e) => e[0].isIntersecting && load(), { rootMargin: '800px' })
-    io.observe(el)
-    return () => io.disconnect()
-  }, [load, done])
-
-  const groups = useMemo(() => {
-    const m = new Map<string, { label: string; items: { p: Photo; i: number }[] }>()
-    photos.forEach((p, i) => {
-      const d = new Date(p.taken * 1000)
-      const key = `${d.getFullYear()}-${d.getMonth()}`
-      if (!m.has(key)) m.set(key, { label: d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }), items: [] })
-      m.get(key)!.items.push({ p, i })
-    })
-    return [...m.values()]
-  }, [photos])
-
-  const rescan = async () => {
-    await api('/api/photos/rescan', { method: 'POST' })
-    toast('Rescanning… new photos appear in about a minute')
-    setTimeout(() => load(true), 30000)
-  }
-  const davUrl = `${location.origin}/dav/photos/`
-
+  const [q, setQ] = useSearchParams()
+  const v = q.get('v') ?? ''
+  const go = useCallback((to: string) => { setQ(to ? { v: to } : {}); window.scrollTo(0, 0) }, [setQ])
+  const inside = v !== '' && v !== 'collections'
   return (
     <div>
-      <PageHeader title="Photos" subtitle={total ? `${total.toLocaleString()} memories` : 'Your private Google Photos'}>
-        <Button icon={<RefreshCw className="size-4" />} onClick={rescan}>Rescan</Button>
-        <Button variant="primary" icon={<Upload className="size-4" />} onClick={() => fileInput.current?.click()}>Upload</Button>
-        <input ref={fileInput} type="file" multiple accept="image/*,video/*" hidden
-          onChange={(e) => { if (e.target.files?.length) uploadFiles([...e.target.files], 'photos/Uploads', rescan); e.target.value = '' }} />
-      </PageHeader>
-
-      {!photos.length && !loading ? (
-        <Card className="p-2">
-          <Empty icon={<Images className="size-8" />} title="No photos yet">
-            Set up automatic backup from your phones:
-          </Empty>
-          <div className="mx-auto mb-10 grid max-w-3xl gap-4 px-4 md:grid-cols-2">
-            {[{ t: 'iPhone: PhotoSync', s: 'Settings → Configure → WebDAV → add server, then enable Autotransfer.' },
-              { t: 'Android: FolderSync', s: 'Add account → WebDAV, then a folderpair: DCIM/Camera → /photos/S24, sync on Wi-Fi.' }].map((x) => (
-              <div key={x.t} className="rounded-2xl bg-white/[0.04] p-4 text-sm">
-                <div className="mb-1 flex items-center gap-2 font-medium"><Smartphone className="size-4 text-cyan-300" />{x.t}</div>
-                <p className="text-zinc-400">{x.s}</p>
-              </div>
-            ))}
-            <button onClick={() => copy(davUrl, 'WebDAV URL copied')} className="cursor-pointer rounded-2xl border border-dashed border-violet-400/40 p-4 text-left text-sm md:col-span-2">
-              <div className="text-zinc-400">Server URL (tap to copy) · user <b className="text-zinc-200">{user.name}</b> · your password</div>
-              <code className="mt-1 block break-all text-violet-200">{davUrl}</code>
-            </button>
-          </div>
-        </Card>
-      ) : (
-        <div className="space-y-8">
-          {groups.map((g) => (
-            <section key={g.label}>
-              <h2 className="sticky top-0 z-10 -mx-1 mb-3 px-1 py-2 text-sm font-semibold text-zinc-300 backdrop-blur-md">{g.label}</h2>
-              <div className="grid grid-cols-3 gap-1 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8">
-                {g.items.map(({ p, i }) => (
-                  <button key={p.id} onClick={() => setOpen(i)} className="group relative aspect-square overflow-hidden rounded-lg bg-white/5 cursor-pointer focus-visible:outline-2 focus-visible:outline-violet-400">
-                    <img src={`/api/photos/${p.id}/thumb`} alt={p.path} loading="lazy" decoding="async"
-                      className="size-full object-cover transition duration-300 group-hover:scale-105" />
-                    {p.kind === 'video' && <span className="absolute right-1.5 top-1.5 rounded-full bg-black/60 p-1"><Play className="size-3" fill="white" /></span>}
-                  </button>
-                ))}
-              </div>
-            </section>
-          ))}
-          <div ref={sentinel} className="grid place-items-center py-6">{loading && <Spinner />}</div>
-        </div>
-      )}
-
-      <Viewer photos={photos} index={open} setIndex={setOpen} />
+      {inside
+        ? <button onClick={() => go('collections')} className="-ml-1.5 mb-2 flex cursor-pointer items-center text-blue-400 hover:underline"><ChevronLeft className="size-5" />Collections</button>
+        : <Switch options={[['', 'Library'], ['collections', 'Collections']]} value={v} onChange={go} label="Gallery" />}
+      {v === '' ? <Library />
+        : v === 'collections' ? <Collections go={go} />
+        : v === 'map' ? <Places />
+        : v === 'hidden' ? <Hidden />
+        : v === 'deleted' ? <Deleted />
+        : TABS[v] ? <Tab key={v} tab={v} />
+        : <AlbumPage key={v} id={Number(v.slice(1))} back={() => go('collections')} />}
     </div>
   )
 }
 
-function Viewer({ photos, index, setIndex }: { photos: Photo[]; index?: number; setIndex: (i?: number) => void }) {
-  const p = index !== undefined ? photos[index] : undefined
-  const startX = useRef<number>(null)
-  const step = useCallback((d: number) => index !== undefined && setIndex(Math.max(0, Math.min(photos.length - 1, index + d))), [index, photos.length, setIndex])
-  useEffect(() => {
-    if (index === undefined) return
-    const k = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowRight') step(1)
-      if (e.key === 'ArrowLeft') step(-1)
-      if (e.key === 'Escape') setIndex(undefined)
-    }
-    window.addEventListener('keydown', k)
-    return () => window.removeEventListener('keydown', k)
-  }, [index, step, setIndex])
-
+function Switch({ options, value, onChange, label }: { options: [string, string][]; value: string; onChange: (v: string) => void; label: string }) {
   return (
-    <AnimatePresence>
-      {p && (
-        <motion.div role="dialog" aria-label="Photo viewer" className="fixed inset-0 z-50 flex flex-col bg-black/95" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-          onPointerDown={(e) => { startX.current = e.clientX }}
-          onPointerUp={(e) => { if (startX.current !== null && Math.abs(e.clientX - startX.current) > 60) step(e.clientX < startX.current ? 1 : -1); startX.current = null }}>
-          <div className="flex items-center justify-between p-4 text-sm text-zinc-300">
-            <div>
-              <div className="font-medium">{new Date(p.taken * 1000).toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' })}</div>
-              <div className="text-xs text-zinc-500">{p.path}</div>
-            </div>
-            <div className="flex gap-1">
-              <a href={fileUrl(`photos/${p.path}`)} aria-label="Download original" title="Download original" className="inline-flex size-9 items-center justify-center rounded-xl hover:bg-white/10"><Download className="size-5" /></a>
-              <IconButton label="Close" onClick={() => setIndex(undefined)}><X className="size-5" /></IconButton>
-            </div>
+    <div role="group" aria-label={label} className="mb-4 flex w-fit rounded-full bg-white/[0.07] p-1">
+      {options.map(([v, text]) => <button key={v} aria-pressed={v === value} onClick={() => onChange(v)} className={cx('cursor-pointer rounded-full px-4 py-1.5 text-sm font-medium transition focus-visible:outline-2 focus-visible:outline-blue-400', v === value ? 'bg-white/20 text-white' : 'text-zinc-400 hover:text-white')}>{text}</button>)}
+    </div>
+  )
+}
+
+function Library() {
+  const [zoom, setZoom] = useState('all')
+  const [until, setUntil] = useState<number>() // jumped to a month: photos from there on
+  const source = useMemo(() => timeline('', ['No photos yet', ''], until), [until])
+  const file = useRef<HTMLInputElement>(null)
+  const jump = (m: Month) => { setUntil(m.last); setZoom('all'); window.scrollTo(0, 0) }
+  const range = <Switch label="Show" value={zoom} onChange={setZoom} options={[['years', 'Years'], ['months', 'Months'], ['all', 'All']]} />
+  if (zoom !== 'all') return <>{range}<Months years={zoom === 'years'} open={jump} /></>
+  return (
+    <PhotoList source={source} empty={until ? undefined : <Setup />}
+      title={(n) => <Title sub={n > 0 && plural(n)}>Library</Title>}
+      start={<div className="flex flex-wrap items-start gap-3">{range}{until && <button onClick={() => setUntil(undefined)} className="cursor-pointer rounded-full bg-blue-500/20 px-4 py-2.5 text-sm font-medium text-blue-300 hover:bg-blue-500/30">Back to the newest</button>}</div>}
+      buttons={(reload) => {
+        const rescan = () => api('/api/photos/rescan', { method: 'POST' }).then(() => { toast('New photos appear in about a minute'); setTimeout(reload, 30000) }).catch((e) => toast((e as Error).message, 'err'))
+        return <>
+          <IconButton label="Look for new photos" onClick={rescan}><RefreshCw className="size-4" /></IconButton>
+          <IconButton label="Upload" onClick={() => file.current?.click()}><Upload className="size-5" /></IconButton>
+          <input ref={file} type="file" multiple accept="image/*,video/*" hidden onChange={(e) => { if (e.target.files?.length) uploadFiles([...e.target.files], 'photos/Uploads', rescan); e.target.value = '' }} />
+        </>
+      }} />
+  )
+}
+
+function Months({ years, open }: { years: boolean; open: (m: Month) => void }) {
+  const { data, error } = useApi<Month[]>('/api/photos/months')
+  const list = useMemo(() => {
+    if (!data || !years) return data
+    const m = new Map<number, Month>()
+    for (const x of data) { const y = m.get(x.year); if (y) y.count += x.count; else m.set(x.year, { ...x }) }
+    return [...m.values()]
+  }, [data, years])
+  if (!list) return error ? <p className="py-20 text-center text-zinc-400">{error}</p> : <div className="grid place-items-center py-20"><Spinner /></div>
+  return (
+    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+      {list.map((m) => (
+        <button key={`${m.year}-${m.month}`} onClick={() => open(m)} className="group relative aspect-[4/3] cursor-pointer overflow-hidden rounded-3xl bg-white/5 text-left focus-visible:outline-2 focus-visible:outline-blue-400">
+          <img src={`/api/photos/${m.cover}/thumb?v=2`} alt="" loading="lazy" className="size-full object-cover transition duration-500 group-hover:scale-105" />
+          <span className="absolute inset-x-0 top-0 bg-gradient-to-b from-black/60 to-transparent p-4 pb-12">
+            <span className="block text-2xl font-bold">{years ? m.year : new Date(m.year, m.month - 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</span>
+            <span className="text-sm text-zinc-200">{plural(m.count)}</span>
+          </span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function Tab({ tab }: { tab: string }) {
+  const [title, empty] = TABS[tab]
+  const source = useMemo(() => timeline(tab, empty), [tab, empty])
+  return <PhotoList source={source} title={(n) => <Title sub={plural(n, tab === 'videos' ? 'video' : 'photo')}>{title}</Title>} />
+}
+
+function Deleted() {
+  const source = useMemo(() => vaultSource('deleted'), [])
+  return <PhotoList source={source} title={() => <Title sub="Deleted for good after the days shown on each photo.">Recently deleted</Title>} />
+}
+
+function Places() {
+  const { data, error } = useApi<Point[]>('/api/photos/map')
+  const [near, setNear] = useState<Point[]>()
+  const source = useMemo(() => near && fixedSource('place', near), [near])
+  const list = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (near) list.current?.scrollIntoView({ behavior: 'smooth' }) }, [near])
+  if (!data) return error ? <p className="py-20 text-center text-zinc-400">{error}</p> : <div className="grid place-items-center py-20"><Spinner /></div>
+  if (!data.length) return <Empty icon={<Images className="size-8" />} title="No places yet">Photos with a location show up here. The server looks for them little by little after each scan.</Empty>
+  return (
+    <>
+      <div className="mb-3"><Title sub={`${plural(data.length)} with a place`}>Places</Title></div>
+      <div className="h-[65dvh] overflow-hidden rounded-3xl"><Suspense fallback={<Spinner />}><MapView points={data} onOpen={setNear} /></Suspense></div>
+      <div ref={list} className="scroll-mt-4 pt-6">{source && <PhotoList source={source} title={(n) => <h2 className="text-xl font-bold">{plural(n)} here</h2>} />}</div>
+    </>
+  )
+}
+
+function Setup() {
+  const { user } = useUser()
+  const davUrl = `${location.origin}/dav/photos/`
+  return (
+    <Card className="p-2">
+      <Empty icon={<Images className="size-8" />} title="No photos yet">Set up automatic backup from your phones:</Empty>
+      <div className="mx-auto mb-10 grid max-w-3xl gap-4 px-4 md:grid-cols-2">
+        {[{ t: 'iPhone: PhotoSync', s: 'Settings → Configure → WebDAV → add server, then enable Autotransfer.' },
+          { t: 'Android: FolderSync', s: 'Add account → WebDAV, then a folderpair: DCIM/Camera → /photos/S24, sync on Wi-Fi.' }].map((x) => (
+          <div key={x.t} className="rounded-2xl bg-white/[0.04] p-4 text-sm">
+            <div className="mb-1 flex items-center gap-2 font-medium"><Smartphone className="size-4 text-cyan-300" />{x.t}</div>
+            <p className="text-zinc-400">{x.s}</p>
           </div>
-          <div className="relative flex min-h-0 flex-1 items-center justify-center">
-            <IconButton label="Previous" className="absolute left-2 z-10 hidden md:inline-flex" onClick={() => step(-1)}><ChevronLeft className="size-6" /></IconButton>
-            <motion.div key={p.id} initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} className="flex size-full items-center justify-center px-2 pb-4">
-              {p.kind === 'video'
-                ? <video src={`/api/photos/${p.id}/view`} controls autoPlay playsInline className="max-h-full max-w-full" />
-                : <img src={`/api/photos/${p.id}/view`} alt={p.path} className="max-h-full max-w-full select-none object-contain" draggable={false} />}
-            </motion.div>
-            <IconButton label="Next" className="absolute right-2 z-10 hidden md:inline-flex" onClick={() => step(1)}><ChevronRight className="size-6" /></IconButton>
-          </div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+        ))}
+        <button onClick={() => copy(davUrl, 'WebDAV URL copied')} className="cursor-pointer rounded-2xl border border-dashed border-violet-400/40 p-4 text-left text-sm md:col-span-2">
+          <div className="text-zinc-400">Server URL (tap to copy) · user <b className="text-zinc-200">{user.name}</b> · your password</div>
+          <code className="mt-1 block break-all text-violet-200">{davUrl}</code>
+        </button>
+      </div>
+    </Card>
   )
 }

@@ -1,0 +1,65 @@
+import { api, fileUrl, type Photo } from './api'
+
+/** One picture or video, wherever it comes from. Of somebody else's photo there is no path. */
+export type Item = Pick<Photo, 'id' | 'taken' | 'kind'> & { path?: string; fav?: boolean; mine?: boolean; by?: string; days?: number }
+export type Album = { id: number; name: string; count: number; cover: number; owner: string; with: number; role: 'owner' | 'add' | 'view'; place: boolean }
+export type Point = Item & { lat: number; lon: number }
+export type Person = { id: number; name: string; role: '' | 'view' | 'add' }
+type Can = 'fav' | 'add' | 'hide' | 'delete' | 'restore' | 'unhide' | 'purge' | 'remove' | 'cover' | 'info'
+
+/** Where a grid of photos comes from, and what can be done with them there. */
+export type Source = {
+  key: string
+  load: (last?: Item) => Promise<{ items: Item[]; total: number; more: boolean }>
+  pic: (p: Item, size: 'thumb' | 'view') => string
+  can: Can[]
+  empty: [title: string, text: string]
+}
+
+const PAGE = 200
+const OWN: Can[] = ['fav', 'add', 'hide', 'delete', 'info']
+// v=2: pictures loaded before December 2026 were kept by browsers for 30 days; these are asked for again each time.
+const own = (p: Item, size: string) => `/api/photos/${p.id}/${size}?v=2`
+
+export const timeline = (tab: string, empty: Source['empty'], until?: number): Source => ({
+  key: `tab:${tab}:${until ?? ''}`, can: OWN, pic: own, empty,
+  load: async (last) => {
+    const from = last ? `&before=${last.taken}&beforeId=${last.id}` : until ? `&before=${until + 1}` : ''
+    const r = await api<{ photos: Item[]; total: number }>(`/api/photos?limit=${PAGE}${tab && `&tab=${tab}`}${from}`)
+    return { items: r.photos, total: r.total, more: tab !== 'recent' && r.photos.length === PAGE }
+  },
+})
+
+export const albumPic = (cid: number, pid: number, size: string) => `/api/collections/${cid}/photos/${pid}/${size}`
+
+export const albumSource = (a: Album): Source => ({
+  key: `album:${a.id}`, pic: (p, size) => (p.mine ? own(p, size) : albumPic(a.id, p.id, size)),
+  can: a.role === 'owner' ? ['remove', 'cover', 'add', 'info'] : a.role === 'add' ? ['remove', 'info'] : ['info'],
+  empty: ['No photos in here yet', a.role === 'view' ? `${a.owner} hasn't added any.` : 'Select photos in the library and tap “Add to”.'],
+  load: async () => {
+    const r = await api<{ photos: Item[] }>(`/api/collections/${a.id}/photos`)
+    return { items: r.photos, total: r.photos.length, more: false }
+  },
+})
+
+export const vaultSource = (box: 'hidden' | 'deleted'): Source => ({
+  key: box, pic: (p, size) => `/api/photos/${box}/${p.id}/${size}`,
+  can: box === 'hidden' ? ['unhide'] : ['restore', 'purge'],
+  empty: box === 'hidden' ? ['Nothing hidden', 'Select photos in the library and tap “Hide”.'] : ['Nothing deleted', 'Deleted photos stay here for 30 days.'],
+  load: async () => {
+    const r = await api<{ photos: Item[] }>(`/api/photos/${box}`)
+    return { items: r.photos, total: r.photos.length, more: false }
+  },
+})
+
+export const fixedSource = (key: string, items: Item[]): Source => ({
+  key, can: OWN, pic: own, empty: ['No photos', ''], load: async () => ({ items, total: items.length, more: false }),
+})
+
+/** Sends ids in groups: the server takes 1000 at a time. */
+export async function act(path: string, items: Item[], extra: object = {}) {
+  for (let i = 0; i < items.length; i += 1000) await api(path, { body: { ids: items.slice(i, i + 1000).map((p) => p.id), ...extra } })
+}
+
+export const download = (s: Source, p: Item) => (p.path ? fileUrl(`photos/${p.path}`) : s.pic(p, 'view'))
+export const plural = (n: number, one = 'photo') => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`

@@ -142,7 +142,7 @@ function Shell() {
         </div>
       </aside>
 
-      <main className={cx('min-w-0 flex-1', focus ? 'px-3 pb-6 pt-4 md:px-5' : navTop ? 'px-4 pb-10 pt-24 md:px-8 md:pt-8' : 'px-4 pb-28 pt-6 md:px-8 md:pb-10 md:pt-8')}>
+      <main className={cx('min-w-0 flex-1', focus ? 'px-3 pb-6 pt-4 [--gut:0.75rem] md:px-5 md:[--gut:1.25rem]' : navTop ? 'px-4 pb-10 pt-24 [--gut:1rem] md:px-8 md:pt-8 md:[--gut:2rem]' : 'px-4 pb-28 pt-6 [--gut:1rem] md:px-8 md:pb-10 md:pt-8 md:[--gut:2rem]')}>
         <AnimatePresence mode="wait">
           <motion.div key={loc.pathname} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.18 }}>
             <Routes location={loc}>
