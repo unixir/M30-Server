@@ -192,9 +192,8 @@ func TestHidden(t *testing.T) {
 	a := g.put("ann", "a.jpg", "one")
 	g.cWant(409, "ann", "POST", "/api/photos/hide", ids(a)) // no password yet
 	const set, unlock = "/api/photos/hidden/password", "/api/photos/hidden/unlock"
-	g.cWant(403, "ann", "POST", set, `{"account":"wrong","password":"secret1"}`)
-	g.cWant(400, "ann", "POST", set, `{"account":"ann-account","password":"short"}`)
-	code, ann := g.open("ann", set, `{"account":"ann-account","password":"secret1"}`)
+	g.cWant(400, "ann", "POST", set, `{"password":"short"}`)
+	code, ann := g.open("ann", set, `{"password":"secret1"}`) // the first one needs no other password
 	if code != 204 {
 		t.Fatal(code)
 	}
@@ -265,6 +264,9 @@ func TestHiddenTries(t *testing.T) {
 	g := newGallery(t)
 	g.CheckPassword = func(_, p string) bool { return p == "account" }
 	const set, unlock = "/api/photos/hidden/password", "/api/photos/hidden/unlock"
+	g.ok("ann", "POST", set, `{"password":"secret0"}`)
+	g.cWant(403, "ann", "POST", set, `{"password":"secret1"}`) // a second one does
+	g.cWant(403, "ann", "POST", unlock, `{"password":"secret1"}`)
 	g.ok("ann", "POST", set, `{"account":"account","password":"secret1"}`)
 	for i := range 5 {
 		if i%2 == 0 {

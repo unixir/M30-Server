@@ -96,7 +96,7 @@ func (s *Service) needUnlock(h http.HandlerFunc) http.HandlerFunc {
 }
 
 // attempt counts a try before it looks at the password, so that many at once can't get past the limit.
-func (s *Service) attempt(w http.ResponseWriter, uid int64, now time.Time, right func() bool) bool {
+func (s *Service) attempt(w http.ResponseWriter, uid int64, now time.Time, wrong string, right func() bool) bool {
 	s.tryMu.Lock()
 	defer s.tryMu.Unlock()
 	var tries int
@@ -122,7 +122,10 @@ func (s *Service) attempt(w http.ResponseWriter, uid int64, now time.Time, right
 		return false
 	}
 	if !right() {
-		httpx.Error(w, http.StatusForbidden, "wrong password")
+		if until > 0 {
+			wrong += "; that was the fifth try, wait 15 minutes"
+		}
+		httpx.Error(w, http.StatusForbidden, wrong)
 		return false
 	}
 	_, err := s.DB.Exec(`UPDATE hidden_auth SET tries=0,until=0 WHERE user_id=?`, uid)
@@ -139,12 +142,12 @@ func (s *Service) unlockHidden(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 409, "set a password for the hidden folder first")
 		return
 	}
-	if s.attempt(w, uid, time.Now(), func() bool { return bcrypt.CompareHashAndPassword([]byte(hash), []byte(b.Password)) == nil }) {
+	if s.attempt(w, uid, time.Now(), "that isn't the password of the hidden folder", func() bool { return bcrypt.CompareHashAndPassword([]byte(hash), []byte(b.Password)) == nil }) {
 		s.openHidden(w, r, uid)
 	}
 }
 
-// setHiddenPassword sets the first password or replaces a forgotten one; both need the account password.
+// setHiddenPassword sets the first password, or replaces a forgotten one with the help of the account password.
 func (s *Service) setHiddenPassword(w http.ResponseWriter, r *http.Request) {
 	var b struct{ Account, Password string }
 	if !httpx.Read(w, r, &b) {
@@ -155,14 +158,24 @@ func (s *Service) setHiddenPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := auth.FromContext(r.Context())
-	if !s.attempt(w, u.ID, time.Now(), func() bool { return s.CheckPassword != nil && s.CheckPassword(u.Name, b.Account) }) {
+	if b.Account != "" && !s.attempt(w, u.ID, time.Now(), "that isn't your account password, the one you log in with",
+		func() bool { return s.CheckPassword != nil && s.CheckPassword(u.Name, b.Account) }) {
 		return
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(b.Password), bcrypt.DefaultCost)
 	if failed(w, err) {
 		return
 	}
-	if _, err := s.DB.Exec(`UPDATE hidden_auth SET hash=? WHERE user_id=?`, string(h), u.ID); failed(w, err) {
+	if _, err := s.DB.Exec(`INSERT OR IGNORE INTO hidden_auth(user_id) VALUES(?)`, u.ID); failed(w, err) {
+		return
+	}
+	// Without the account password only a folder that has no password yet gets one: the database decides, not a check before.
+	res, err := s.DB.Exec(`UPDATE hidden_auth SET hash=?,tries=0,until=0 WHERE user_id=? AND (hash='' OR ?)`, string(h), u.ID, b.Account != "")
+	if failed(w, err) {
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		httpx.Error(w, http.StatusForbidden, "the hidden folder already has a password; to change it, enter your account password")
 		return
 	}
 	s.unlocks.lock(u.ID)

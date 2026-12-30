@@ -45,14 +45,16 @@ export function Hidden() {
 function Unlock({ fresh, reset, setReset, done }: { fresh: boolean; reset: boolean; setReset: (r: boolean) => void; done: () => void }) {
   const [password, setPassword] = useState('')
   const [account, setAccount] = useState('')
+  const [again, setAgain] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const send = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (reset && password !== again) return setError('The two new passwords are not the same.')
     setBusy(true)
     setError('')
     try {
-      await api(`/api/photos/hidden/${reset ? 'password' : 'unlock'}`, { body: reset ? { password, account } : { password } })
+      await api(`/api/photos/hidden/${reset ? 'password' : 'unlock'}`, { body: reset ? { password, account: fresh ? '' : account } : { password } })
       done()
     } catch (x) {
       setError((x as Error).message)
@@ -64,15 +66,20 @@ function Unlock({ fresh, reset, setReset, done }: { fresh: boolean; reset: boole
       <div className="mb-5 text-center">
         <Lock className="mx-auto mb-3 size-10 text-blue-400" />
         <h1 className="text-xl font-bold">{fresh ? 'Protect your hidden photos' : reset ? 'New password' : 'Hidden photos are locked'}</h1>
-        <p className="mt-1 text-sm text-zinc-400">{reset ? 'Choose a password that nobody else knows, different from the one of your account.' : 'Enter the password of the hidden folder.'}</p>
+        <p className="mt-1 text-sm text-zinc-400">{reset ? `Choose a password that nobody else knows, different from the one of your account.${fresh ? ' If you forget it, your account password lets you set a new one.' : ''}` : 'Enter the password of the hidden folder.'}</p>
       </div>
       <form onSubmit={send} className="space-y-3">
-        <Input type="password" autoFocus required autoComplete={reset ? 'new-password' : 'off'} minLength={reset ? 6 : undefined} aria-label={reset ? 'New password for the hidden folder' : 'Password'} placeholder={reset ? 'New password (6 or more characters)' : 'Password'} value={password} onChange={(e) => setPassword(e.target.value)} />
-        {reset && <Input type="password" required autoComplete="current-password" aria-label="Your account password" placeholder="Your account password" value={account} onChange={(e) => setAccount(e.target.value)} />}
+        {reset && !fresh && <Field label="Your account password (the one you log in with)" autoComplete="current-password" value={account} set={setAccount} autoFocus />}
+        <Field label={reset ? 'New password for the hidden folder (6 or more characters)' : 'Password of the hidden folder'} autoComplete={reset ? 'new-password' : 'off'} minLength={reset ? 6 : undefined} value={password} set={setPassword} autoFocus={fresh || !reset} />
+        {reset && <Field label="The new password again" autoComplete="new-password" value={again} set={setAgain} />}
         {error && <p role="alert" className="text-sm text-rose-300">{error[0].toUpperCase() + error.slice(1)}</p>}
         <Button type="submit" variant="primary" loading={busy} className="w-full">{reset ? 'Save and open' : 'Unlock'}</Button>
       </form>
       {!fresh && <button onClick={() => setReset(!reset)} className="mt-4 w-full cursor-pointer text-sm text-blue-400 hover:underline">{reset ? 'Back' : 'Forgot the password?'}</button>}
     </Card>
   )
+}
+
+function Field({ label, set, ...rest }: { label: string; set: (v: string) => void } & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'onChange'>) {
+  return <label className="block text-sm text-zinc-300">{label}<Input type="password" required className="mt-1" onChange={(e) => set(e.target.value)} {...rest} /></label>
 }
