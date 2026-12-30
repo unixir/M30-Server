@@ -68,6 +68,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("GET /api/photos", req(http.HandlerFunc(s.list)))
 	mux.Handle("POST /api/photos/favorite", req(http.HandlerFunc(s.favorite)))
 	mux.Handle("GET /api/photos/months", req(http.HandlerFunc(s.months)))
+	mux.Handle("GET /api/photos/similar", req(http.HandlerFunc(s.similarPhotos)))
 	mux.Handle("GET /api/photos/{id}/thumb", req(http.HandlerFunc(s.thumb)))
 	mux.Handle("GET /api/photos/{id}/view", req(http.HandlerFunc(s.view)))
 	mux.Handle("POST /api/photos/rescan", req(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -96,6 +97,7 @@ func (s *Service) Run(ctx context.Context) {
 	s.recoverVault()
 	s.ScanAll()
 	s.readPlaces(50 * time.Millisecond)
+	s.readPrints(printBudget, 50*time.Millisecond)
 	for {
 		select {
 		case <-ctx.Done():
@@ -108,6 +110,7 @@ func (s *Service) Run(ctx context.Context) {
 		s.emptyOld(time.Now())
 		s.trimTiles(tileMaxBytes)
 		s.readPlaces(50 * time.Millisecond)
+		s.readPrints(printBudget, 50*time.Millisecond)
 	}
 }
 
@@ -198,8 +201,12 @@ func (s *Service) scanUser(uid int64, name string) error {
 		}
 		_, err = s.DB.Exec(`INSERT INTO photos(user_id,path,size,mtime,taken,kind,sha) VALUES(?,?,?,?,?,?,?)
 			ON CONFLICT(user_id,path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime,
-			taken=excluded.taken, kind=excluded.kind, sha=excluded.sha, geo=0`,
+			taken=excluded.taken, kind=excluded.kind, sha=excluded.sha, geo=0, print=NULL`,
 			uid, rel, info.Size(), info.ModTime().Unix(), taken.Unix(), kind, sha)
+		if k, ok := existing[rel]; ok { // another picture under the old name: its small pictures are wrong now
+			_ = os.Remove(s.cachePath(k.id, "thumb"))
+			_ = os.Remove(s.cachePath(k.id, "view"))
+		}
 		return err
 	})
 	for p, k := range existing {

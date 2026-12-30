@@ -7,7 +7,7 @@ import { Hidden } from '../components/gallery/Hidden'
 import { PhotoList } from '../components/gallery/PhotoList'
 import { Card, copy, cx, Empty, IconButton, Spinner, toast } from '../components/ui'
 import { api, uploadFiles, useApi } from '../lib/api'
-import { fixedSource, plural, timeline, vaultSource, type Point, type Source } from '../lib/gallery'
+import { fixedSource, plural, similarSource, timeline, vaultSource, type Point, type Source } from '../lib/gallery'
 
 const MapView = lazy(() => import('../components/gallery/MapView'))
 type Month = { year: number; month: number; count: number; cover: number; last: number }
@@ -21,7 +21,7 @@ const TABS: Record<string, [title: string, empty: Source['empty']]> = {
 
 const Title = ({ children, sub }: { children: ReactNode; sub?: ReactNode }) => <><h1 className="truncate text-3xl font-bold tracking-tight">{children}</h1>{sub && <p className="text-sm text-zinc-400">{sub}</p>}</>
 
-/** ?v= is what is open: nothing = library, collections, map, hidden, deleted, a tab, or c<id> for a collection. */
+/** ?v= is what is open: nothing = library, collections, map, similar, hidden, deleted, a tab, or c<id> for a collection. */
 export default function Photos() {
   const [q, setQ] = useSearchParams()
   const v = q.get('v') ?? ''
@@ -37,6 +37,7 @@ export default function Photos() {
         : v === 'map' ? <Places />
         : v === 'hidden' ? <Hidden />
         : v === 'deleted' ? <Deleted />
+        : v === 'similar' ? <Similar />
         : TABS[v] ? <Tab key={v} tab={v} />
         : <AlbumPage key={v} id={Number(v.slice(1))} back={() => go('collections')} />}
     </div>
@@ -107,6 +108,12 @@ function Tab({ tab }: { tab: string }) {
 function Deleted() {
   const source = useMemo(() => vaultSource('deleted'), [])
   return <PhotoList source={source} title={() => <Title sub="Deleted for good after the days shown on each photo.">Recently deleted</Title>} />
+}
+
+function Similar() {
+  const [waiting, setWaiting] = useState(0)
+  const source = useMemo(() => similarSource(setWaiting), [])
+  return <PhotoList source={source} title={() => <Title sub={<>The first photo of each group is a favourite or the largest file. Look before you delete: similar isn’t the same.{waiting > 0 && <span className="block text-amber-300">{plural(waiting)} still to be compared. The server does this little by little.</span>}</>}>Similar photos</Title>} />
 }
 
 function Places() {

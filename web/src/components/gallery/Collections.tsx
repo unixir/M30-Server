@@ -1,4 +1,4 @@
-import { CalendarHeart, ChevronRight, Clock, EyeOff, Heart, Images, Lock, MapPin, Pencil, Play, Plus, Smartphone, Trash2, UserPlus, Users } from 'lucide-react'
+import { CalendarHeart, ChevronRight, Clock, Copy, EyeOff, Heart, Images, Lock, MapPin, Pencil, Play, Plus, Smartphone, Trash2, UserPlus, Users } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { api, useApi } from '../../lib/api'
@@ -45,7 +45,7 @@ export function Collections({ go }: { go: (v: string) => void }) {
       </section>
       {shared.length > 0 && <section><h2 className="mb-3 text-xl font-bold">Shared with me</h2>{cards(shared)}</section>}
       <Rows title="Discover" go={go} rows={[['favorites', 'Favourites', <Heart />], ['recent', 'Recently added', <Clock />], ['onthisday', 'On this day', <CalendarHeart />], ['map', 'Places', <MapPin />], ['videos', 'Videos', <Play />], ['screenshots', 'Screenshots', <Smartphone />]]} />
-      <Rows title="Utilities" go={go} rows={[['hidden', 'Hidden', <EyeOff />, true], ['deleted', 'Recently deleted', <Trash2 />]]} />
+      <Rows title="Utilities" go={go} rows={[['similar', 'Similar photos', <Copy />], ['hidden', 'Hidden', <EyeOff />, true], ['deleted', 'Recently deleted', <Trash2 />]]} />
       <PromptModal open={naming} title="New collection" label="Name" onSubmit={create} onClose={() => setNaming(false)} />
     </div>
   )

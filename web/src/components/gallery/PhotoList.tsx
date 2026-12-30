@@ -1,8 +1,8 @@
 import { EyeOff, FolderPlus, FolderMinus, Heart, Image as Cover, Images, RotateCcw, Trash2, ZoomIn, ZoomOut } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { api, ApiError } from '../../lib/api'
-import { act as send, plural, type Item, type Source } from '../../lib/gallery'
+import { api, ApiError, bytes } from '../../lib/api'
+import { act as send, plural, weight, type Item, type Source } from '../../lib/gallery'
 import { Button, cx, Empty, IconButton, Modal, Spinner, toast } from '../ui'
 import { AddTo } from './Collections'
 import { Grid, useSize } from './Grid'
@@ -10,7 +10,7 @@ import { Viewer, type Act } from './Viewer'
 
 type Doing = Act | 'remove' | 'cover'
 const ASK: Partial<Record<Doing, { title: (n: string) => string; text: string; yes: string }>> = {
-  delete: { title: (n) => `Delete ${n}?`, text: 'You can get them back from Recently deleted for 30 days.', yes: 'Delete' },
+  delete: { title: (n) => `Delete ${n}?`, text: 'You can get them back from Recently deleted for 30 days. After that, or when you delete them there too, their space is free.', yes: 'Delete' },
   purge: { title: (n) => `Delete ${n} forever?`, text: "This can't be undone.", yes: 'Delete forever' },
   hide: { title: (n) => `Hide ${n}?`, text: 'They move to the Hidden folder, which only opens with its password. They also disappear from collections, Drive and the map.', yes: 'Hide' },
 }
@@ -79,9 +79,10 @@ export function PhotoList({ source, title, buttons, albumId, onChange, onLocked,
   }, [selected, ask, adding])
 
   const gone = (list: Item[]) => {
-    const ids = new Set(list.map((p) => p.id)), left = items.filter((p) => !ids.has(p.id))
+    const ids = new Set(list.map((p) => p.id)), rest = items.filter((p) => !ids.has(p.id))
+    const left = rest.filter((p, i) => p.group === undefined || rest[i - 1]?.group === p.group || rest[i + 1]?.group === p.group) // one alone is no group
     setItems(left)
-    setTotal((t) => Math.max(0, t - list.length))
+    setTotal((t) => Math.max(0, t - (items.length - left.length)))
     if (open !== undefined) setOpen(left.length ? Math.min(open, left.length - 1) : undefined)
   }
   const go = async (what: Doing, list: Item[]) => {
@@ -148,7 +149,7 @@ export function PhotoList({ source, title, buttons, albumId, onChange, onLocked,
             {can('cover') && <Tool label="Cover" disabled={chosen.length !== 1 || busy} onClick={() => act('cover', chosen)}><Cover className="size-6" /></Tool>}
             {can('restore') && <Tool label="Restore" disabled={!chosen.length || busy} onClick={() => act('restore', chosen)}><RotateCcw className="size-6" /></Tool>}
             {can('unhide') && <Tool label="Unhide" disabled={!chosen.length || busy} onClick={() => act('unhide', chosen)}><RotateCcw className="size-6" /></Tool>}
-            <div aria-live="polite" className="min-w-0 flex-1 text-center text-sm font-semibold">{chosen.length ? `${plural(chosen.length)} selected` : 'Select photos'}</div>
+            <div aria-live="polite" className="min-w-0 flex-1 text-center text-sm font-semibold">{chosen.length ? `${plural(chosen.length)} selected${weight(chosen) ? ` · ${bytes(weight(chosen))}` : ''}` : 'Select photos'}</div>
             {can('remove') && <Tool label="Remove" disabled={!chosen.length || busy} onClick={() => act('remove', chosen)}><FolderMinus className="size-6" /></Tool>}
             {can('hide') && <Tool label="Hide" disabled={!chosen.length || busy} onClick={() => act('hide', chosen)}><EyeOff className="size-6" /></Tool>}
             {can('delete') && <Tool label="Delete" disabled={!chosen.length || busy} onClick={() => act('delete', chosen)}><Trash2 className="size-6" /></Tool>}

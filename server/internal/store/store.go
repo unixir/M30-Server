@@ -84,6 +84,7 @@ func Open(path string) (*sql.DB, error) {
 	_, _ = db.Exec(`ALTER TABLE photos ADD COLUMN lat REAL`) // where it was taken
 	_, _ = db.Exec(`ALTER TABLE photos ADD COLUMN lon REAL`)
 	_, _ = db.Exec(`ALTER TABLE photos ADD COLUMN geo INTEGER NOT NULL DEFAULT 0`) // 0 = not looked up yet
+	_, _ = db.Exec(`ALTER TABLE photos ADD COLUMN print BLOB`) // for finding similar ones; NULL = not made yet, empty = unreadable
 	return db, nil
 }
 

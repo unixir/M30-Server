@@ -1,7 +1,7 @@
 import { api, fileUrl, type Photo } from './api'
 
 /** One picture or video, wherever it comes from. Of somebody else's photo there is no path. */
-export type Item = Pick<Photo, 'id' | 'taken' | 'kind'> & { path?: string; fav?: boolean; mine?: boolean; by?: string; days?: number }
+export type Item = Pick<Photo, 'id' | 'taken' | 'kind'> & { path?: string; fav?: boolean; mine?: boolean; by?: string; days?: number; size?: number; group?: number }
 export type Album = { id: number; name: string; count: number; cover: number; owner: string; with: number; role: 'owner' | 'add' | 'view'; place: boolean }
 export type Point = Item & { lat: number; lon: number }
 export type Person = { id: number; name: string; role: '' | 'view' | 'add' }
@@ -52,6 +52,17 @@ export const vaultSource = (box: 'hidden' | 'deleted'): Source => ({
   },
 })
 
+/** Groups of photos that look alike, the best one of each first. */
+export const similarSource = (waiting: (n: number) => void): Source => ({
+  key: 'similar', can: OWN, pic: own, empty: ['No similar photos', 'Photos that look alike show up here.'],
+  load: async () => {
+    const r = await api<{ groups: Item[][]; waiting: number }>('/api/photos/similar')
+    waiting(r.waiting)
+    const items = r.groups.flatMap((g) => g.map((p) => ({ ...p, group: g[0].id })))
+    return { items, total: items.length, more: false }
+  },
+})
+
 export const fixedSource = (key: string, items: Item[]): Source => ({
   key, can: OWN, pic: own, empty: ['No photos', ''], load: async () => ({ items, total: items.length, more: false }),
 })
@@ -62,4 +73,5 @@ export async function act(path: string, items: Item[], extra: object = {}) {
 }
 
 export const download = (s: Source, p: Item) => (p.path ? fileUrl(`photos/${p.path}`) : s.pic(p, 'view'))
+export const weight = (l: Item[]) => l.reduce((n, p) => n + (p.size ?? 0), 0)
 export const plural = (n: number, one = 'photo') => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`

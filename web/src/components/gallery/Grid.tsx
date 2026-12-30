@@ -1,7 +1,8 @@
 import { Check, Heart, Play } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavTop } from '../../lib/device'
-import type { Item, Source } from '../../lib/gallery'
+import { bytes } from '../../lib/api'
+import { weight, type Item, type Source } from '../../lib/gallery'
 import { cx } from '../ui'
 
 const COLS = [[2, 4], [3, 6], [5, 9], [7, 13]] // phone, wide screen
@@ -27,7 +28,7 @@ function useWide() {
   return wide
 }
 
-/** Photos by month. In select mode a tap marks one, a sideways drag marks a row of them, a month title its month. */
+/** Photos by month, or by group where they have one. In select mode a tap marks one, a sideways drag marks a row of them, a month title its month. */
 export function Grid({ items, source, size, setSize, selected, onSelect, onOpen }: {
   items: Item[]; source: Source; size: number; setSize: (n: number) => void
   selected?: Set<number>; onSelect: (change: (now: Set<number>) => Set<number>) => void; onOpen: (i: number) => void
@@ -43,7 +44,7 @@ export function Grid({ items, source, size, setSize, selected, onSelect, onOpen 
   const months = useMemo(() => {
     const out: { key: string; label: string; year: string; items: { p: Item; i: number }[] }[] = []
     items.forEach((p, i) => {
-      const d = new Date(p.taken * 1000), key = `${d.getFullYear()}-${d.getMonth()}`
+      const d = new Date(p.taken * 1000), key = p.group !== undefined ? `g${p.group}` : `${d.getFullYear()}-${d.getMonth()}`
       if (out.at(-1)?.key !== key) out.push({ key, label: d.toLocaleDateString(undefined, { month: 'long' }), year: String(d.getFullYear()), items: [] })
       out.at(-1)!.items.push({ p, i })
     })
@@ -107,13 +108,16 @@ export function Grid({ items, source, size, setSize, selected, onSelect, onOpen 
   return (
     <div ref={box} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} style={{ touchAction: 'pan-y' }} className="mx-[calc(var(--gut)*-1)] select-none [-webkit-touch-callout:none]">
       {months.map((m) => {
-        const all = !!selected && m.items.every(({ p }) => selected.has(p.id))
-        const title = <><span className="font-bold">{m.label}</span> <span className="font-medium text-zinc-400">{m.year}</span></>
+        const list = m.items.map((x) => x.p), group = list[0].group !== undefined
+        const pick = group ? list.slice(1) : list // of similar ones the first is worth keeping
+        const all = !!selected && pick.every((p) => selected.has(p.id)) && (!group || !selected.has(list[0].id))
+        const title = group ? <><span className="font-bold">{list.length} similar</span> <span className="text-sm font-medium text-zinc-400">{bytes(weight(pick))} to free · {new Date(list[0].taken * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' })}</span></>
+          : <><span className="font-bold">{m.label}</span> <span className="font-medium text-zinc-400">{m.year}</span></>
         return (
           <section key={m.key} className="[contain-intrinsic-size:auto_600px] [content-visibility:auto]">
             <h2 className={cx('sticky z-10 bg-gradient-to-b from-ink/90 via-ink/60 to-transparent px-[var(--gut)] pb-5 pt-3 text-xl', top ? 'top-20 md:top-0' : 'top-0')}>
               {selected
-                ? <button aria-pressed={all} onClick={() => toggle(m.items.map((x) => x.p), !all)} className="flex cursor-pointer items-center gap-2">{title}<span className="rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-medium">{all ? 'Deselect' : 'Select'}</span></button>
+                ? <button aria-pressed={all} onClick={() => { if (group) toggle([list[0]], false); toggle(pick, !all) }} className="flex cursor-pointer items-center gap-2 text-left"><span>{title}</span><span className="shrink-0 rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-medium">{all ? 'Deselect' : group ? 'All but the first' : 'Select'}</span></button>
                 : title}
             </h2>
             <div className="grid gap-[2px]" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
@@ -127,6 +131,7 @@ export function Grid({ items, source, size, setSize, selected, onSelect, onOpen 
                     <img src={source.pic(p, 'thumb')} alt="" loading="lazy" decoding="async" draggable={false} className={cx('size-full object-cover transition', on && 'scale-95 opacity-60')} />
                     {p.kind === 'video' && <Play className="absolute bottom-1.5 right-1.5 size-4 drop-shadow" fill="white" />}
                     {p.fav && <Heart className="absolute bottom-1.5 left-1.5 size-4 drop-shadow" fill="white" />}
+                    {p.size !== undefined && <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 pb-1 pt-4 text-center text-xs">{bytes(p.size)}</span>}
                     {p.days !== undefined && source.can.includes('purge') && <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 pb-1 pt-4 text-center text-xs">{p.days} days</span>}
                     {selected && <span className={cx('absolute right-1.5 top-1.5 grid size-6 place-items-center rounded-full border-2 border-white shadow', on ? 'bg-blue-500' : 'bg-black/20')}>{on && <Check className="size-4" strokeWidth={3} />}</span>}
                   </button>
