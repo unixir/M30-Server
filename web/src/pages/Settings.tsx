@@ -1,4 +1,4 @@
-import { Bot, Coins, Copy, FolderTree, KeyRound, Link2, Shield, Trash2, Type, UserPlus, Users } from 'lucide-react'
+import { Bot, Coins, Copy, FolderTree, Globe, KeyRound, Link2, Shield, Trash2, Type, UserPlus, Users } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useUser } from '../App'
 import { Button, Card, copy, cx, IconButton, Input, Modal, PageHeader, toast } from '../components/ui'
@@ -64,6 +64,7 @@ export default function Settings() {
         {user.admin && <PCSection />}
         {user.admin && <MiniSection />}
         {user.admin && <ClaudeTokenSection />}
+        {user.admin && <WebSearchSection />}
 
         {user.admin && <UsageSection />}
 
@@ -360,6 +361,30 @@ function ClaudeTokenSection() {
         <Button type="submit" variant="primary" disabled={busy || !token.trim()}>Switch token</Button>
       </form>
       <p className="mt-3 text-xs text-zinc-500">Used by Stocks, Career, Code and Improve straight away; the job hunter reads it next time it starts. Only the last 4 characters are ever shown back.</p>
+    </Section>
+  )
+}
+
+// The key for US-1's web search. Without one it searches Wikipedia only.
+function WebSearchSection() {
+  const { data, reload } = useApi<{ key: boolean }>('/api/localai/web')
+  const [key, setKey] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function save(value: string) {
+    setBusy(true)
+    try { await api('/api/localai/web', { method: 'PUT', body: { key: value } }); toast(value ? 'US-1 now searches the whole web' : 'Key removed'); setKey(''); reload() } catch (err) { toast((err as Error).message, 'err') } finally { setBusy(false) }
+  }
+  return (
+    <Section icon={<Globe className="size-4" />} title="Web search for UniSense-1">
+      <p className="mb-3 text-sm text-zinc-400">{!data ? 'Loading…' : data.key ? 'A Tavily key is saved: US-1 searches the whole web.' : 'No key yet: US-1 searches Wikipedia only.'}</p>
+      <form onSubmit={(e) => { e.preventDefault(); save(key.trim()) }} className="space-y-3">
+        <Input type="password" aria-label="Tavily API key" placeholder="Paste your Tavily API key (tvly-…)" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} required />
+        <div className="flex gap-2">
+          <Button type="submit" variant="primary" disabled={busy || !key.trim()}>Save key</Button>
+          {data?.key && <Button type="button" disabled={busy} onClick={() => save('')}>Remove key</Button>}
+        </div>
+      </form>
+      <p className="mt-3 text-xs text-zinc-500">The key is tried once and then kept on this M30; it is never shown again. Only the search words are sent. Switch web search on or off in the UniSense-1 page's ⋮ menu.</p>
     </Section>
   )
 }

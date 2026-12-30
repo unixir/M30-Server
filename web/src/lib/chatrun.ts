@@ -5,14 +5,16 @@ import { useSyncExternalStore } from 'react'
 
 export type Attach = { name: string; text?: string; url?: string } // text: file contents; url: image as a data: URL
 // A 'summary' message stands in for the n older messages that compaction replaced; it is always first.
-export type Msg = { role: 'user' | 'assistant' | 'summary'; content: string; by?: 'pc' | 'mini'; attach?: Attach[]; think?: string; thinkS?: number; stats?: string; error?: string; n?: number; log?: string[]; key?: string; pending?: boolean } // log: what got in the way of an answer
-export type Step = { k: 'compact' | 'connect' | 'read' | 'think' | 'write'; t0: number; t1?: number }
+export type Msg = { role: 'user' | 'assistant' | 'summary'; content: string; by?: 'pc' | 'mini'; attach?: Attach[]; think?: string; thinkS?: number; stats?: string; error?: string; n?: number; log?: string[]; sure?: number; web?: Web; key?: string; pending?: boolean } // log: what got in the way of an answer
+/** What was searched on the web for an answer. */
+export type Web = { queries: string[]; sources: { title: string; url: string }[] | null }
+export type Step = { k: 'compact' | 'connect' | 'check' | 'search' | 'rate' | 'read' | 'think' | 'write'; t0: number; t1?: number }
 export type Live = { pct?: number; read?: number; words?: number; wrote?: number; tps?: number }
 /** What the M30 says about an answer in the making. quiet: seconds since the model last sent something; next: questions waiting for their turn; lost: this page is cut off from the M30. */
-export type RunState = { content: string; think: string; steps: Step[]; live: Live; note: string; quiet: number; lost: boolean; log: string[]; next: { key: string; text: string; files?: number }[] }
+export type RunState = { content: string; think: string; steps: Step[]; live: Live; note: string; quiet: number; lost: boolean; log: string[]; web?: Web; next: { key: string; text: string; files?: number }[] }
 
 /** A question (msg) or "answer that again", not confirmed by the M30 yet. error: the M30 won't take it. */
-export type Out = { user: number; id: string; key: string; title: string; by: 'pc' | 'mini'; system: string; msg?: Msg; again?: boolean; error?: string }
+export type Out = { user: number; id: string; key: string; title: string; by: 'pc' | 'mini'; system: string; web: boolean; msg?: Msg; again?: boolean; error?: string }
 
 // Not crypto.randomUUID(): browsers only offer it over HTTPS, and M30 is reached over plain HTTP.
 export const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
@@ -43,8 +45,8 @@ export async function flush() {
     const held = new Set<string>() // a chat's messages stay in order
     for (const o of box.filter((x) => !x.error)) {
       if (held.has(o.id) || !box.some((x) => x.key === o.key)) continue
-      const { key, title, by, system, msg, again } = o
-      const body = JSON.stringify({ key, title, by, system, msg, again })
+      const { key, title, by, system, web, msg, again } = o
+      const body = JSON.stringify({ key, title, by, system, web, msg, again })
       const stop = new AbortController()
       const late = setTimeout(() => stop.abort(), 20_000 + body.length / 20) // a dead connection on a phone can hang forever
       const res = await fetch(`/api/localai/chats/${o.id}/run`, { method: 'POST', credentials: 'same-origin', signal: stop.signal, headers: { 'Content-Type': 'application/json' }, body }).catch(() => null)
@@ -89,7 +91,7 @@ export function watchRun(id: string, on: (s: RunState) => void, end: (note: stri
       if (d.done) { close(); return end(d.note ?? '') }
       const skew = Date.now() - d.now // the M30's clock and this one may differ
       on((s = {
-        content: (d.reset ? '' : s.content) + d.c, think: (d.reset ? '' : s.think) + d.t, live: d.live, note: d.note, quiet: d.quiet, lost: false, log: d.log ?? [], next: d.next ?? [],
+        content: (d.reset ? '' : s.content) + d.c, think: (d.reset ? '' : s.think) + d.t, live: d.live, note: d.note, quiet: d.quiet, lost: false, log: d.log ?? [], web: d.web ?? undefined, next: d.next ?? [],
         steps: (d.steps ?? []).map((x: Step) => ({ ...x, t0: x.t0 + skew, t1: x.t1 && x.t1 + skew })),
       }))
     }

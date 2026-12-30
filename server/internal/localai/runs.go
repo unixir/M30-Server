@@ -44,6 +44,8 @@ type chatMsg struct {
 	Stats   string   `json:"stats,omitempty"`
 	Error   string   `json:"error,omitempty"`
 	N       int      `json:"n,omitempty"`
+	Sure    *int     `json:"sure,omitempty"`    // on an answer: how sure the model says it is, in %
+	Web     *looked  `json:"web,omitempty"`     // on an answer: what was looked up for it
 	Key     string   `json:"key,omitempty"`     // on an answer: the request that asked for it, so a repeated request is known
 	Log     []string `json:"log,omitempty"`     // on an answer: what got in its way (waits, retries), with the time
 	Pending bool     `json:"pending,omitempty"` // on an answer: still being written
@@ -60,6 +62,7 @@ type job struct {
 	By      string    `json:"by"` // pc or mini
 	System  string    `json:"system"`
 	Compact bool      `json:"compact"` // only shorten the chat, no answer
+	Web     bool      `json:"web"`     // may search the web
 	Started time.Time `json:"started"`
 	Next    []queued  `json:"next,omitempty"` // questions sent meanwhile, answered after this one
 }
@@ -68,11 +71,12 @@ type queued struct {
 	Key    string  `json:"key"`
 	By     string  `json:"by"`
 	System string  `json:"system"`
+	Web    bool    `json:"web"`
 	Msg    chatMsg `json:"msg"`
 }
 
 type step struct {
-	K  string `json:"k"` // compact, connect, read, think, write
+	K  string `json:"k"` // compact, connect, check, search, read, think, write, rate
 	T0 int64  `json:"t0"`
 	T1 int64  `json:"t1,omitempty"`
 }
@@ -95,8 +99,10 @@ type run struct {
 	content, think string
 	steps          []step
 	live           live
-	note           string    // why it is waiting, for the owner
-	log            []string  // what happened so far
+	note           string   // why it is waiting, for the owner
+	log            []string // what happened so far
+	web            *looked
+	sure           *int
 	next           []waiting // job.Next as the page shows it
 	last           time.Time // when the model last sent something
 	done           bool
@@ -144,6 +150,7 @@ func (c *Chats) runRoutes(mux *http.ServeMux, admin func(http.Handler) http.Hand
 	mux.Handle("POST /api/localai/chats/{id}/run", admin(http.HandlerFunc(c.start)))
 	mux.Handle("GET /api/localai/chats/{id}/run", admin(http.HandlerFunc(c.watch)))
 	mux.Handle("DELETE /api/localai/chats/{id}/run", admin(http.HandlerFunc(c.stop)))
+	c.webRoutes(mux, admin)
 	c.resume()
 }
 
@@ -183,7 +190,7 @@ func (c *Chats) start(w http.ResponseWriter, r *http.Request) {
 	var q struct {
 		Key, Title, By, System string
 		Msg                    *chatMsg
-		Again, Compact         bool
+		Again, Compact, Web    bool
 	}
 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxChat))
 	if err != nil {
@@ -227,14 +234,14 @@ func (c *Chats) start(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		j := cur.job
-		j.Next = append(slices.Clone(j.Next), queued{q.Key, q.By, q.System, *q.Msg})
+		j.Next = append(slices.Clone(j.Next), queued{q.Key, q.By, q.System, q.Web, *q.Msg})
 		if err := writeFile(jobFile(f), j); err != nil {
 			httpx.Error(w, 500, "couldn't save the message: "+err.Error())
 			return
 		}
 		cur.queue(j.Next)
 	} else if !known {
-		j := job{Key: q.Key, By: q.By, System: q.System, Compact: q.Compact, Started: time.Now()}
+		j := job{Key: q.Key, By: q.By, System: q.System, Compact: q.Compact, Web: q.Web, Started: time.Now()}
 		if q.Msg != nil {
 			d.ID = r.PathValue("id")
 			if d.Title == "" {
@@ -298,7 +305,7 @@ func (r *run) queue(l []queued) {
 // after is the job for the first waiting question.
 func (j job) after() job {
 	n := j.Next[0]
-	return job{Key: n.Key, By: n.By, System: n.System, Started: time.Now(), Next: j.Next[1:]}
+	return job{Key: n.Key, By: n.By, System: n.System, Web: n.Web, Started: time.Now(), Next: j.Next[1:]}
 }
 
 // advance saves the chat and starts on the next waiting question, if there is one. The caller holds c.mu.
@@ -426,7 +433,7 @@ func (c *Chats) watch(w http.ResponseWriter, q *http.Request) {
 		if n := len(r.steps); n > 0 && r.steps[n-1].K == "compact" {
 			c, t = "", "" // the summary it writes for itself, not the answer
 		}
-		ev := map[string]any{"reset": reset, "c": c, "t": t, "steps": slices.Clone(r.steps), "live": r.live, "note": r.note, "log": slices.Clone(r.log), "next": slices.Clone(r.next),
+		ev := map[string]any{"reset": reset, "c": c, "t": t, "steps": slices.Clone(r.steps), "live": r.live, "web": r.web, "note": r.note, "log": slices.Clone(r.log), "next": slices.Clone(r.next),
 			"quiet": int(time.Since(r.last).Seconds()), "now": time.Now().UnixMilli(), "compact": r.job.Compact, "done": r.done}
 		nc, nt = len(r.content), len(r.think)
 		r.mu.Unlock()
@@ -492,7 +499,7 @@ func (c *Chats) work(ctx context.Context, f string, d chatDoc, r *run) {
 	if !r.job.Compact {
 		r.mu.Lock()
 		r.step("")
-		m := chatMsg{Role: "assistant", By: r.job.By, Key: r.job.Key, Content: r.content, Think: r.think, ThinkS: secs(r.steps, "think"), Stats: r.stats(), Log: r.log}
+		m := chatMsg{Role: "assistant", By: r.job.By, Key: r.job.Key, Content: r.content, Think: r.think, ThinkS: secs(r.steps, "think"), Stats: r.stats(), Log: r.log, Sure: r.sure, Web: r.web}
 		r.mu.Unlock()
 		if errors.Is(err, errStop) {
 			if err = nil; strings.TrimSpace(m.Content) == "" {
@@ -531,6 +538,7 @@ func (c *Chats) answer(ctx context.Context, f string, d chatDoc, base []chatMsg,
 	gentle := false // after a loop or an answer that was all thinking: once more without thinking
 	force := r.job.Compact
 	broken, waits := 0, 0
+	var before *opinion // of the question, asked once
 	for {
 		err := func() error {
 			e, off := c.endpoint(r.job.By)
@@ -547,7 +555,7 @@ func (c *Chats) answer(ctx context.Context, f string, d chatDoc, base []chatMsg,
 			if !r.job.Compact {
 				head, tail = base[:len(base)-1], base[len(base)-1:]
 			}
-			if (force || (r.job.By == "pc" && size(base)+replyRoom > contextSize(ctx, e))) && len(head) > keepMsgs {
+			if (force || (r.job.By == "pc" && size(base)+replyRoom+maxFound*foundChars/3 > contextSize(ctx, e))) && len(head) > keepMsgs {
 				r.set(func() { r.step("compact") })
 				short, err := c.compact(ctx, e, head, r)
 				if err != nil {
@@ -574,7 +582,44 @@ func (c *Chats) answer(ctx context.Context, f string, d chatDoc, base []chatMsg,
 			if r.job.By == "mini" {
 				msgs = recent(msgs, miniPrompt)
 			}
-			return c.stream(ctx, e, request(e, r.job.System, msgs, gentle), r, true)
+			if r.job.By == "mini" { // too slow to ask it three times
+				return c.stream(ctx, e, request(e, r.job.System, msgs, gentle), r, true)
+			}
+			system := strings.TrimSpace("Today is " + today() + ". " + r.job.System)
+			if before == nil {
+				r.set(func() { r.step("check") })
+				if o, err := c.judge(ctx, e, system, msgs, checkAsk); err == nil {
+					before = &o
+				}
+				r.set(func() { r.last = time.Now() })
+			}
+			if before != nil && (before.Sure < sureEnough || before.Recent) {
+				c.search(ctx, r, before.Queries)
+			}
+			for {
+				ask := msgs
+				if r.web != nil && len(r.web.Sources) > 0 {
+					ask = r.web.with(msgs)
+				}
+				if err := c.stream(ctx, e, request(e, system, ask, gentle), r, true); err != nil {
+					return err
+				}
+				r.set(func() { r.step("rate") })
+				o, err := c.judge(ctx, e, system, append(slices.Clone(ask), chatMsg{Role: "assistant", Content: r.content}), rateAsk)
+				if err != nil {
+					return nil // the answer is there, only its rating is missing
+				}
+				r.set(func() { r.sure, r.last = &o.Sure, time.Now() })
+				if o.Sure >= sureEnough || !c.search(ctx, r, o.Queries) {
+					return nil
+				}
+				r.set(func() {
+					r.try++
+					r.content, r.think, r.live, r.sure = "", "", live{}, nil
+					r.tell("It wasn't sure of its first answer, so it searched the web and answered again.")
+					r.step("connect")
+				})
+			}
 		}()
 		if cause := context.Cause(ctx); cause != nil {
 			return base, cause
@@ -614,6 +659,23 @@ func (c *Chats) answer(ctx context.Context, f string, d chatDoc, base []chatMsg,
 		}
 		return base, err
 	}
+}
+
+// search looks the queries up, once per answer, if the owner allows it. It says whether that brought anything.
+func (c *Chats) search(ctx context.Context, r *run, queries []string) bool {
+	if !r.job.Web || r.web != nil || len(queries) == 0 {
+		return false
+	}
+	r.set(func() { r.step("search"); r.web = &looked{Queries: queries} })
+	l, err := c.lookUp(ctx, queries)
+	r.set(func() {
+		r.last = time.Now()
+		r.web = &l
+		if err != nil {
+			r.tell("The web search didn't help: " + err.Error() + ".")
+		}
+	})
+	return err == nil
 }
 
 // tell adds to the log what happened, once in a row. Call it inside set.

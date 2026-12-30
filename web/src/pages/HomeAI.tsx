@@ -1,10 +1,10 @@
-import { ArrowUp, Bot, Brain, Check, ChevronRight, FileText, Info, MessagesSquare, MoreVertical, PencilLine, Plus, RotateCcw, Shrink, Square, SquareTerminal, Trash2, X } from 'lucide-react'
+import { ArrowUp, Bot, Brain, Check, ChevronRight, FileText, Globe, Info, MessagesSquare, MoreVertical, PencilLine, Plus, RotateCcw, Shrink, Square, SquareTerminal, Trash2, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, cx, IconButton, Md, Modal, Progress, Spinner, toast } from '../components/ui'
 import { api, ApiError, shrink, useApi, useUS1 } from '../lib/api'
-import { flush, newId, onAccepted, post, unpost, useOutbox, watchRun, type Attach, type Msg, type Out, type RunState, type Step } from '../lib/chatrun'
+import { flush, newId, onAccepted, post, unpost, useOutbox, watchRun, type Attach, type Msg, type Out, type RunState, type Step, type Web } from '../lib/chatrun'
 
 // Chat with the LLM on the owner's PC. The M30 keeps the chats and gets the answers by itself (lib/chatrun.ts), so this
 // page can be closed, locked or offline meanwhile. Attached files are read here: text and PDFs become text in the message,
@@ -84,6 +84,8 @@ export default function HomeAI() {
   const list = useRef<HTMLDivElement>(null)
   const stick = useRef(true) // follow the answer, unless the reader scrolled up
   const box = useRef<HTMLTextAreaElement>(null)
+  const [web, setWeb] = useState(() => localStorage.getItem('homeai.web') !== '0') // may US-1 search the web when it isn't sure?
+  useEffect(() => { localStorage.setItem('homeai.web', web ? '1' : '0') }, [web])
   const [menu, setMenu] = useState(false)
   const [picking, setPicking] = useState(false) // the chat list, opened on phones
   const { data: info } = useApi<{ pc: string }>(user.admin ? '/api/localai/info' : null)
@@ -233,7 +235,7 @@ export default function HomeAI() {
     if ((!text && !files.length) || reading || (chat && !msgs)) return
     const id = chat?.id ?? newId()
     stick.current = true
-    post({ user: user.id, id, key: newId(), title: chat?.title ?? (text || files[0].name).slice(0, 60), by: target, system: learned(target), msg: { role: 'user', content: text, attach: files.length ? files : undefined } })
+    post({ user: user.id, id, key: newId(), title: chat?.title ?? (text || files[0].name).slice(0, 60), by: target, system: learned(target), web, msg: { role: 'user', content: text, attach: files.length ? files : undefined } })
     setCur(id); setQ(''); setFiles([])
   }
   // A question that wasn't taken yet goes back into the message box.
@@ -254,7 +256,7 @@ export default function HomeAI() {
     if (sending) mine.forEach(takeBack) // it may have arrived all the same, so stop it there too
     api(`/api/localai/chats/${cur}/run`, { method: 'DELETE' }).catch((e) => { if (!sending) toast(`Couldn't stop it: ${(e as Error).message}`, 'err') })
   }
-  const retry = () => { stick.current = true; post({ user: user.id, id: cur!, key: newId(), title: chat!.title, by: target, system: learned(target), again: true }) }
+  const retry = () => { stick.current = true; post({ user: user.id, id: cur!, key: newId(), title: chat!.title, by: target, system: learned(target), web, again: true }) }
   const compactNow = async () => {
     if (!msgs || busy || !cur) return
     try {
@@ -295,7 +297,12 @@ export default function HomeAI() {
                 <div className="my-1 border-t border-white/10" />
                 <MenuItem icon={target === 'pc' ? <Check className="size-4" /> : <Bot className="size-4" />} onClick={() => setTarget('pc')}>US-1 on {pc}</MenuItem>
                 <MenuItem icon={target === 'mini' ? <Check className="size-4" /> : <Bot className="size-4" />} onClick={() => setTarget('mini')} disabled={mini === 'none' || mini === 'disabled'}>US-1 Mini on this M30{mini === 'none' ? ': not installed' : mini === 'disabled' ? ': off in Settings' : ''}</MenuItem>
-                <p className="px-3 py-2 text-xs text-zinc-500">{model && <>{model}. </>}Your own AI: nothing goes to the cloud.</p>
+                <div className="my-1 border-t border-white/10" />
+                <button type="button" role="switch" aria-checked={web} onClick={(e) => { e.stopPropagation(); setWeb(!web) }} className="flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-zinc-200 hover:bg-white/10">
+                  <Globe className="size-4" /><span className="min-w-0 flex-1">Web search</span>
+                  <span className={cx('flex h-5 w-9 shrink-0 rounded-full p-0.5 transition', web ? 'justify-end bg-[#d97757]' : 'bg-zinc-600')}><i className="size-4 rounded-full bg-white" /></span>
+                </button>
+                <p className="px-3 py-2 text-xs text-zinc-500">{model && <>{model}. </>}{web ? 'When US-1 is less than 50% sure, its search words go to a search service. Everything else stays at home.' : 'Nothing goes to the cloud.'}</p>
               </div>
             </>}
           </div>
@@ -314,7 +321,7 @@ export default function HomeAI() {
                 <div className="m-auto text-center">
                   <Bot className="mx-auto mb-3 size-9 text-[#d97757]" />
                   <p className="text-xl font-medium text-zinc-100">What should {name} work on?</p>
-                  <p className="mt-2 text-sm text-zinc-500">Runs on {target === 'mini' ? 'your M30' : pc}, nothing goes to the cloud. You can close this page while it answers.</p>
+                  <p className="mt-2 text-sm text-zinc-500">Runs on {target === 'mini' ? 'your M30' : pc}{web && target === 'pc' ? ', and searches the web when it isn\'t sure' : ', nothing goes to the cloud'}. You can close this page while it answers.</p>
                 </div>
               ) : !msgs ? (
                 <p className="flex items-center gap-2 text-sm text-zinc-400"><Spinner className="size-4" />Loading this chat…</p>
@@ -329,9 +336,11 @@ export default function HomeAI() {
                 <div key={i} className="flex min-w-0 flex-col gap-5">
                   {m.pending ? <Answer s={sending ? null : seen} where={m.by === 'mini' ? 'US-1 Mini' : 'US-1'} /> : <>
                     {m.think && <Row icon={<Brain className="size-5" />} label={m.thinkS ? `Thought for ${m.thinkS}s` : 'Thought about it'}><div className="max-h-80 overflow-y-auto whitespace-pre-wrap">{m.think}</div></Row>}
+                    {m.web && <Searched web={m.web} />}
                     {m.log && <Log log={m.log} />}
                     {m.content && <div><Md text={m.content} /></div>}
                     {m.error && <p className="text-rose-300">{m.error}</p>}
+                    {m.sure !== undefined && !m.error && <Sure value={m.sure} searched={!!m.web?.sources?.length} />}
                     {m.stats && <Stats text={m.stats} by={m.by === 'mini' ? 'US-1 Mini' : 'US-1'} />}
                     {m.error && i === msgs.length - 1 && !busy && (mine.length
                       ? <Button className="self-start" icon={<PencilLine className="size-4" />} onClick={() => mine.forEach(takeBack)}>Edit the message</Button>
@@ -415,6 +424,26 @@ function Log({ log }: { log: string[] }) {
   return <Row icon={<Info className="size-5" />} label={log.length === 1 ? log[0].slice(6) : `${log.length} interruptions on the way`}>{log.map((l, i) => <p key={i} className="py-0.5">{l}</p>)}</Row>
 }
 
+function Searched({ web }: { web: Web }) {
+  const n = web.sources?.length ?? 0
+  return (
+    <Row icon={<Globe className="size-5" />} label={`Searched the web${n ? `, used ${n} page${n === 1 ? '' : 's'}` : ': nothing useful'}`}>
+      {web.queries.map((q) => <p key={q} className="py-0.5">Searched for “{q}”</p>)}
+      <ol className="mt-1 space-y-1">{web.sources?.map((s, i) => <li key={s.url}>[{i + 1}] <a href={s.url} target="_blank" rel="noopener noreferrer" className="text-sky-300 underline underline-offset-2">{s.title}</a></li>)}</ol>
+    </Row>
+  )
+}
+
+// How sure the model says it is. It is its own estimate, not a measurement.
+function Sure({ value, searched }: { value: number; searched: boolean }) {
+  const [tone, hint] = value >= 80 ? ['bg-emerald-400', ''] : value >= 50 ? ['bg-amber-400', 'Check it if it matters.'] : ['bg-rose-400', searched ? 'Even after searching it isn\'t sure. Please check this.' : 'Please check this.']
+  return (
+    <p className="flex items-center gap-3 text-sm text-zinc-400" title="The model's own estimate of how likely its answer is right. It can be wrong about that too.">
+      <span className="grid w-5 shrink-0 place-items-center"><span className={cx('size-2.5 rounded-full', tone)} /></span><span>{value}% sure{hint && `. ${hint}`}</span>
+    </p>
+  )
+}
+
 // "Read 141 tokens in 7s · wrote 112 tokens at 5.7 tokens/s · 52s in all"
 function Stats({ text, by }: { text: string; by: string }) {
   const l = text.split(' · ')
@@ -453,16 +482,16 @@ function Answer({ s, where }: { s: RunState | null; where: string }) {
     : s.note || (s.quiet < 20 ? '' : now?.k === 'connect' ? `${where} is busy or taking a short break to cool down. Your question is in line.` : `${where} is taking a short break (cooling down, or busy). It goes on by itself.`)
   const did = (x: Step) => ({
     compact: 'Shortened older messages', connect: `${where} took your question`, read: `Read your message${live.read ? ` (${live.read.toLocaleString()} tokens)` : ''}`,
-    think: `Thought for ${secs(x)}s`, write: 'Wrote the answer',
+    think: `Thought for ${secs(x)}s`, write: 'Wrote the answer', check: 'Checked how sure it is', search: 'Searched the web', rate: 'Rated its answer',
   })[x.k]
   const doing = now && {
     compact: 'The chat is full: shortening older messages…', connect: `Waiting for ${where}…`, read: `Reading your message…${live.pct !== undefined ? ` ${live.pct}%` : ''}`,
-    think: 'Thinking…', write: 'Writing…',
+    think: 'Thinking…', write: 'Writing…', check: 'Checking how sure it is…', search: `Searching the web${s.web ? ` for “${s.web.queries[0]}”` : ''}…`, rate: 'Rating its answer…',
   }[now.k]
   const more = now && [now.k === 'think' && live.words ? `${live.words.toLocaleString()} words` : now.k === 'write' && live.tps ? `${live.tps.toFixed(1)} tokens/s` : '', `${secs(now)}s`].filter(Boolean).join(' · ')
   return <>
     {steps.slice(0, -1).filter((x) => x.k !== 'connect' || secs(x) > 5).map((x, i) => (
-      <Row key={i} icon={x.k === 'think' ? <Brain className="size-5" /> : <SquareTerminal className="size-5" />} label={x.k === 'think' ? did(x) : `${did(x)} · ${secs(x)}s`}>
+      <Row key={i} icon={x.k === 'think' ? <Brain className="size-5" /> : x.k === 'search' ? <Globe className="size-5" /> : <SquareTerminal className="size-5" />} label={x.k === 'think' ? did(x) : `${did(x)} · ${secs(x)}s`}>
         {x.k === 'think' && <div className="max-h-80 overflow-y-auto whitespace-pre-wrap">{s.think}</div>}
       </Row>))}
     <Log log={s.note ? s.log.slice(0, -1) : s.log} />

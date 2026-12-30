@@ -24,6 +24,7 @@ type fake struct {
 	n    int
 	asks []string // request bodies
 	ctx  int
+	says []string // opinions, the last one repeats; none = sure
 }
 
 func newFake(t *testing.T, ctx int, answers ...func(w http.ResponseWriter, r *http.Request)) *fake {
@@ -34,6 +35,19 @@ func newFake(t *testing.T, ctx int, answers ...func(w http.ResponseWriter, r *ht
 			return
 		}
 		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), `"response_format"`) {
+			f.mu.Lock()
+			o := `{"sure":90,"recent":false,"queries":["x"]}`
+			if len(f.says) > 0 {
+				if o = f.says[0]; len(f.says) > 1 {
+					f.says = f.says[1:]
+				}
+			}
+			f.mu.Unlock()
+			b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": o}}}})
+			_, _ = w.Write(b)
+			return
+		}
 		f.mu.Lock()
 		f.asks = append(f.asks, string(b))
 		a := answers[min(f.n, len(answers)-1)]
