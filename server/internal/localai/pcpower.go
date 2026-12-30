@@ -17,9 +17,9 @@ import (
 	"m30cloud/internal/httpx"
 )
 
-// PCPower switches the PC's models on and off from Settings. The phone cannot reach into the PC, so D:\LLM\Helper.bat
-// there polls every few seconds: it says what is running and gets the last switch flipped. It only knows the two
-// launchers (.bat files) and "stop"; nothing sent from here is run as a command. Each switch is signed with Key, which
+// PCPower switches the PC's model on and off from Settings. The phone cannot reach into the PC, so D:\LLM\Helper.bat
+// there polls every few seconds: it says what is running and gets the last switch flipped. It only knows the
+// launcher (a .bat file) and "stop"; nothing sent from here is run as a command. Each switch is signed with Key, which
 // only this server and the PC have, so something else answering in the M30's place can't switch anything.
 type PCPower struct {
 	Key  []byte
@@ -32,8 +32,7 @@ type PCPower struct {
 	up   bool      // and whether that model is loaded and answering
 }
 
-// Only one runs at a time: both need the PC's 4 GB graphics card.
-var pcModels = map[string]bool{"us1": true, "code": true, "": true}
+var pcModels = map[string]bool{"us1": true, "": true}
 
 const (
 	pcOffline = 20 * time.Second // no poll for this long = the PC or its helper is off
@@ -42,7 +41,7 @@ const (
 
 type pcStatus struct {
 	Online  bool   `json:"online"`
-	Running string `json:"running"` // "us1", "code" or ""
+	Running string `json:"running"` // "us1" or ""
 	Ready   bool   `json:"ready"`   // loaded and answering
 	Want    string `json:"want"`
 	Pending bool   `json:"pending"` // Want has been asked for and hasn't happened yet
@@ -71,7 +70,7 @@ func PCKey(file string) ([]byte, error) {
 	return k, err
 }
 
-// sign returns "<id> <us1|code|off> <HMAC-SHA256 of the first two>". The id is the time in ms: the PC refuses one
+// sign returns "<id> <us1|off> <HMAC-SHA256 of the first two>". The id is the time in ms: the PC refuses one
 // that is old or not newer than the last it obeyed, so a recorded message can't be replayed.
 func (p *PCPower) sign(id int64, want string) string {
 	if want == "" {
@@ -126,7 +125,7 @@ func (p *PCPower) routes(mux *http.ServeMux, admin func(http.Handler) http.Handl
 			return
 		}
 		if in.Want == nil || !pcModels[*in.Want] {
-			httpx.Error(w, http.StatusBadRequest, `send {"want": "us1"}, {"want": "code"} or {"want": ""}`)
+			httpx.Error(w, http.StatusBadRequest, `send {"want": "us1"} or {"want": ""}`)
 			return
 		}
 		p.mu.Lock()

@@ -139,7 +139,7 @@ func main() {
 	_, port, _ := net.SplitHostPort(env("M30_ADDR", ":8080"))
 	cs := &code.Service{Dir: filepath.Join(data, "code"), Work: env("M30_TOOLS_DIR", filepath.Join(data, "tools")), Self: "http://127.0.0.1:" + port,
 		Claude: func() (string, string, error) { return stocks.ClaudeCLI(jhDir) }}
-	// shortcut: Claude only for now (the owner's choice); code.Model takes the local models (US-1, US-1 Code, Mini) when wanted.
+	// shortcut: Claude only for now (the owner's choice); code.Model takes the local models (US-1, Mini) when wanted.
 	cs.Routes(mux, au.Require)
 	limits := &localai.Limits{File: filepath.Join(us1Dir, "limit.json")} // how much of the PC / this phone the local models may use
 	var pcPower *localai.PCPower                                         // Settings' switches for the PC's models; D:\LLM\helper.key on the PC is a copy of this key

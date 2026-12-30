@@ -114,8 +114,7 @@ function LimitSlider({ device }: { device: 'pc' | 'mini' }) {
 
 type PCStatus = { online: boolean; running: string; ready: boolean; want: string; pending: boolean }
 
-// The PC's two models. A helper on the PC (D:\LLM\Helper.bat) does the starting and stopping, with the same .bat files
-// as by hand. Only one fits on the PC's graphics card, so switching one on switches the other off.
+// The PC's model. A helper on the PC (D:\LLM\Helper.bat) does the starting and stopping, with the same .bat file as by hand.
 function PCSection() {
   const { data, reload, setData } = useApi<PCStatus>('/api/localai/pc', 3000)
   if (!data) return null
@@ -139,9 +138,8 @@ function PCSection() {
   return (
     <Section icon={<Bot className="size-4" />} title="UniSense-1 (on your PC)">
       <div className="space-y-4">
-        {row('us1', 'US-1', 'The big model for chats, stocks, jobs and career.')}
-        {row('code', 'US-1 Code', 'The faster coding model, for VS Code and the llama page on the PC.')}
-        <p className="text-xs text-zinc-500">{data.online ? 'One at a time: switching one on switches the other off.' : 'To use these switches, open "M30 model helper" on the PC\'s desktop.'}</p>
+        {row('us1', 'US-1', 'The big model for chats, coding, stocks, jobs and career.')}
+        {!data.online && <p className="text-xs text-zinc-500">To use this switch, open "M30 model helper" on the PC's desktop.</p>}
       </div>
       <LimitSlider device="pc" />
     </Section>

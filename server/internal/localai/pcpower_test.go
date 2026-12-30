@@ -44,6 +44,7 @@ func TestPCPower(t *testing.T) {
 	want("GET", poll+"?running=", "", 200, "")
 	want("PUT", pc, `{"want":"calc.exe"}`, 400, "")
 	want("PUT", pc, `{}`, 400, "")
+	want("PUT", pc, `{"want":"code"}`, 400, "") // US-1 Code was removed on 30 Dec 2026
 	allow = false
 	want("PUT", pc, `{"want":"us1"}`, 403, "")
 	allow = true
