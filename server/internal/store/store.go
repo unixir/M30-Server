@@ -24,12 +24,16 @@ CREATE INDEX IF NOT EXISTS photos_taken ON photos(user_id, taken DESC);
 CREATE INDEX IF NOT EXISTS photos_sha ON photos(user_id, sha);
 CREATE TABLE IF NOT EXISTS collections (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  name TEXT NOT NULL, cover_sha TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+  name TEXT NOT NULL, cover_sha TEXT NOT NULL DEFAULT '', show_location INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS collection_photos (
   collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
   owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, sha TEXT NOT NULL,
   added_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, at INTEGER NOT NULL,
   PRIMARY KEY(collection_id, owner_id, sha));
+CREATE TABLE IF NOT EXISTS collection_members (
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK(role IN ('view','add')), at INTEGER NOT NULL, PRIMARY KEY(collection_id, user_id));
 CREATE TABLE IF NOT EXISTS photo_vault (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   sha TEXT NOT NULL, box TEXT NOT NULL CHECK(box IN ('hidden','deleted')), path TEXT NOT NULL, file TEXT NOT NULL,
@@ -74,6 +78,9 @@ func Open(path string) (*sql.DB, error) {
 	_, _ = db.Exec(`ALTER TABLE users ADD COLUMN guest INTEGER NOT NULL DEFAULT 0`)
 	_, _ = db.Exec(`ALTER TABLE stock_calls ADD COLUMN into_sym TEXT NOT NULL DEFAULT ''`) // switch calls: the stock bought
 	_, _ = db.Exec(`ALTER TABLE stock_calls ADD COLUMN into_price REAL NOT NULL DEFAULT 0`)
+	_, _ = db.Exec(`ALTER TABLE photos ADD COLUMN lat REAL`) // where it was taken
+	_, _ = db.Exec(`ALTER TABLE photos ADD COLUMN lon REAL`)
+	_, _ = db.Exec(`ALTER TABLE photos ADD COLUMN geo INTEGER NOT NULL DEFAULT 0`) // 0 = not looked up yet
 	return db, nil
 }
 

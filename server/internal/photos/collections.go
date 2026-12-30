@@ -23,9 +23,9 @@ func (s *Service) collectionRoutes(mux *http.ServeMux, req func(http.Handler) ht
 	}
 	own("PUT /api/collections/{id}", s.editCollection)
 	own("DELETE /api/collections/{id}", s.dropCollection)
-	own("GET /api/collections/{id}/photos", s.collectionPhotos)
-	own("POST /api/collections/{id}/photos", s.addToCollection)
-	own("POST /api/collections/{id}/remove", s.removeFromCollection)
+	mux.Handle("GET /api/collections/{id}/photos", req(http.HandlerFunc(s.collectionPhotos)))
+	mux.Handle("POST /api/collections/{id}/photos", req(http.HandlerFunc(s.addToCollection)))
+	mux.Handle("POST /api/collections/{id}/remove", req(http.HandlerFunc(s.removeFromCollection)))
 }
 
 // ownCollection lets only the owner through; for anybody else the collection doesn't exist.
@@ -40,6 +40,21 @@ func (s *Service) ownCollection(h func(w http.ResponseWriter, r *http.Request, u
 			h(w, r, uid, cid)
 		}
 	}
+}
+
+// role is what the user may do in a collection: "owner", "add" or "view". Without a role it doesn't exist for them (404).
+func (s *Service) role(w http.ResponseWriter, r *http.Request) (uid, cid int64, role string) {
+	uid = auth.FromContext(r.Context()).ID
+	cid, _ = strconv.ParseInt(r.PathValue("id"), 10, 64)
+	err := s.DB.QueryRow(`SELECT CASE WHEN c.user_id=? THEN 'owner' ELSE m.role END FROM collections c
+		LEFT JOIN collection_members m ON m.collection_id=c.id AND m.user_id=? WHERE c.id=? AND (c.user_id=? OR m.role IS NOT NULL)`,
+		uid, uid, cid, uid).Scan(&role)
+	if err == sql.ErrNoRows {
+		httpx.Error(w, 404, "collection not found")
+	} else {
+		failed(w, err)
+	}
+	return uid, cid, role
 }
 
 func failed(w http.ResponseWriter, err error) bool {
@@ -77,13 +92,17 @@ func readIDs(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 func (s *Service) collections(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.DB.Query(`SELECT c.id, c.name, COUNT(DISTINCT p.sha),
+	uid := auth.FromContext(r.Context()).ID
+	rows, err := s.DB.Query(`SELECT c.id, c.name, COUNT(DISTINCT p.user_id||p.sha),
 		COALESCE((SELECT q.id FROM collection_photos cq JOIN photos q ON q.user_id=cq.owner_id AND q.sha=cq.sha
-			WHERE cq.collection_id=c.id ORDER BY q.sha=c.cover_sha DESC, q.taken DESC, q.id DESC LIMIT 1), 0)
+			WHERE cq.collection_id=c.id ORDER BY q.sha=c.cover_sha DESC, q.taken DESC, q.id DESC LIMIT 1), 0),
+		(SELECT name FROM users WHERE id=c.user_id), (SELECT COUNT(*) FROM collection_members m WHERE m.collection_id=c.id),
+		CASE WHEN c.user_id=? THEN 'owner' ELSE (SELECT role FROM collection_members m WHERE m.collection_id=c.id AND m.user_id=?) END,
+		c.show_location
 		FROM collections c
 		LEFT JOIN collection_photos cp ON cp.collection_id=c.id
 		LEFT JOIN photos p ON p.user_id=cp.owner_id AND p.sha=cp.sha
-		WHERE c.user_id=? GROUP BY c.id ORDER BY c.created DESC, c.id DESC`, auth.FromContext(r.Context()).ID)
+		WHERE `+canSee+` GROUP BY c.id ORDER BY c.created DESC, c.id DESC`, uid, uid, uid, uid)
 	if failed(w, err) {
 		return
 	}
@@ -93,11 +112,15 @@ func (s *Service) collections(w http.ResponseWriter, r *http.Request) {
 		Name  string `json:"name"`
 		Count int    `json:"count"`
 		Cover int64  `json:"cover"`
+		Owner string `json:"owner"`
+		With  int    `json:"with"` // how many people it is shared with
+		Role  string `json:"role"`
+		Place bool   `json:"place"`
 	}
 	out := []item{}
 	for rows.Next() {
 		var c item
-		if failed(w, rows.Scan(&c.ID, &c.Name, &c.Count, &c.Cover)) {
+		if failed(w, rows.Scan(&c.ID, &c.Name, &c.Count, &c.Cover, &c.Owner, &c.With, &c.Role, &c.Place)) {
 			return
 		}
 		out = append(out, c)
@@ -150,6 +173,7 @@ func (s *Service) editCollection(w http.ResponseWriter, r *http.Request, uid, ci
 	var b struct {
 		Name  *string
 		Cover int64
+		Place *bool // members may see where the owner's photos were taken
 	}
 	if !httpx.Read(w, r, &b) {
 		return
@@ -172,7 +196,8 @@ func (s *Service) editCollection(w http.ResponseWriter, r *http.Request, uid, ci
 		}
 		b.Name = &name
 	}
-	_, err := s.DB.Exec(`UPDATE collections SET name=COALESCE(?,name), cover_sha=COALESCE(?,cover_sha) WHERE id=?`, b.Name, sha, cid)
+	_, err := s.DB.Exec(`UPDATE collections SET name=COALESCE(?,name), cover_sha=COALESCE(?,cover_sha),
+		show_location=COALESCE(?,show_location) WHERE id=?`, b.Name, sha, b.Place, cid)
 	if !failed(w, err) {
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -184,33 +209,55 @@ func (s *Service) dropCollection(w http.ResponseWriter, r *http.Request, uid, ci
 	}
 }
 
-func (s *Service) collectionPhotos(w http.ResponseWriter, r *http.Request, uid, cid int64) {
+func (s *Service) collectionPhotos(w http.ResponseWriter, r *http.Request) {
+	uid, cid, role := s.role(w, r)
+	if role == "" {
+		return
+	}
 	var name string
 	if failed(w, s.DB.QueryRow(`SELECT name FROM collections WHERE id=?`, cid).Scan(&name)) {
 		return
 	}
-	rows, err := s.DB.Query(`SELECT id,path,taken,kind FROM photos WHERE id IN
+	rows, err := s.DB.Query(`SELECT p.id,p.taken,p.kind,p.user_id=?,u.name,CASE WHEN p.user_id=? THEN p.path ELSE '' END
+		FROM photos p JOIN users u ON u.id=p.user_id WHERE p.id IN
 		(SELECT MIN(p.id) FROM collection_photos cp JOIN photos p ON p.user_id=cp.owner_id AND p.sha=cp.sha
 			WHERE cp.collection_id=? GROUP BY p.user_id, p.sha)
-		ORDER BY taken DESC, id DESC`, cid)
+		ORDER BY p.taken DESC, p.id DESC`, uid, uid, cid)
 	if failed(w, err) {
 		return
 	}
 	defer rows.Close()
-	out := []Photo{}
+	type item struct {
+		ID    int64  `json:"id"`
+		Taken int64  `json:"taken"`
+		Kind  string `json:"kind"`
+		Mine  bool   `json:"mine"`
+		By    string `json:"by"`
+		Path  string `json:"path,omitempty"` // only of my own
+	}
+	out := []item{}
 	for rows.Next() {
-		var p Photo
-		if failed(w, rows.Scan(&p.ID, &p.Path, &p.Taken, &p.Kind)) {
+		var p item
+		if failed(w, rows.Scan(&p.ID, &p.Taken, &p.Kind, &p.Mine, &p.By, &p.Path)) {
 			return
 		}
 		out = append(out, p)
 	}
 	if !failed(w, rows.Err()) {
-		httpx.JSON(w, 200, map[string]any{"name": name, "photos": out})
+		httpx.JSON(w, 200, map[string]any{"name": name, "role": role, "photos": out})
 	}
 }
 
-func (s *Service) addToCollection(w http.ResponseWriter, r *http.Request, uid, cid int64) {
+// addToCollection adds the caller's own photos.
+func (s *Service) addToCollection(w http.ResponseWriter, r *http.Request) {
+	uid, cid, role := s.role(w, r)
+	if role == "" {
+		return
+	}
+	if role == "view" {
+		httpx.Error(w, 403, "you can only look at this collection")
+		return
+	}
 	ids, ok := readIDs(w, r)
 	if !ok {
 		return
@@ -220,13 +267,18 @@ func (s *Service) addToCollection(w http.ResponseWriter, r *http.Request, uid, c
 	}
 }
 
-func (s *Service) removeFromCollection(w http.ResponseWriter, r *http.Request, uid, cid int64) {
+// removeFromCollection: the owner takes out any photo, members only their own.
+func (s *Service) removeFromCollection(w http.ResponseWriter, r *http.Request) {
+	uid, cid, role := s.role(w, r)
+	if role == "" {
+		return
+	}
 	ids, ok := readIDs(w, r)
 	if !ok {
 		return
 	}
-	if _, err := s.DB.Exec(`DELETE FROM collection_photos WHERE collection_id=? AND owner_id=? AND sha IN
-		(SELECT sha FROM photos WHERE user_id=? AND id IN (SELECT value FROM json_each(?)))`, cid, uid, uid, ids); !failed(w, err) {
+	if _, err := s.DB.Exec(`DELETE FROM collection_photos WHERE collection_id=? AND (owner_id=? OR ?='owner') AND (owner_id,sha) IN
+		(SELECT user_id,sha FROM photos WHERE id IN (SELECT value FROM json_each(?)))`, cid, uid, role, ids); !failed(w, err) {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

@@ -55,10 +55,13 @@ type Service struct {
 	tryMu            sync.Mutex
 	unlocks          unlocks
 	started, emptied time.Time
+	tileSource       string
+	tileSlots        chan struct{}
 }
 
 func New(db *sql.DB, data string) *Service {
-	return &Service{DB: db, Data: data, trigger: make(chan struct{}, 1), started: time.Now()}
+	return &Service{DB: db, Data: data, trigger: make(chan struct{}, 1), started: time.Now(),
+		tileSource: "https://tile.openstreetmap.org", tileSlots: make(chan struct{}, 2)}
 }
 
 func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler) {
@@ -72,6 +75,8 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	s.collectionRoutes(mux, req)
 	s.vaultRoutes(mux, req)
 	s.hiddenRoutes(mux, req)
+	s.sharingRoutes(mux, req)
+	s.placeRoutes(mux, req)
 }
 
 // Trigger asks the indexer to rescan soon (coalesces bursts, e.g. a phone syncing 500 photos).
@@ -88,6 +93,7 @@ func (s *Service) Run(ctx context.Context) {
 	defer tick.Stop()
 	s.recoverVault()
 	s.ScanAll()
+	s.readPlaces(50 * time.Millisecond)
 	for {
 		select {
 		case <-ctx.Done():
@@ -98,6 +104,8 @@ func (s *Service) Run(ctx context.Context) {
 		}
 		s.ScanAll()
 		s.emptyOld(time.Now())
+		s.trimTiles(tileMaxBytes)
+		s.readPlaces(50 * time.Millisecond)
 	}
 }
 
@@ -188,7 +196,7 @@ func (s *Service) scanUser(uid int64, name string) error {
 		}
 		_, err = s.DB.Exec(`INSERT INTO photos(user_id,path,size,mtime,taken,kind,sha) VALUES(?,?,?,?,?,?,?)
 			ON CONFLICT(user_id,path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime,
-			taken=excluded.taken, kind=excluded.kind, sha=excluded.sha`,
+			taken=excluded.taken, kind=excluded.kind, sha=excluded.sha, geo=0`,
 			uid, rel, info.Size(), info.ModTime().Unix(), taken.Unix(), kind, sha)
 		return err
 	})
