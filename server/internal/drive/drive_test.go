@@ -54,6 +54,19 @@ func TestChunkedUploadAndTrash(t *testing.T) {
 	if string(got) != "hello world" {
 		t.Fatalf("content %q", got)
 	}
+	// Cancelling throws the pieces away, leaves a finished file alone, and may be asked twice.
+	do("PUT", "/api/files/upload?path=drive/b.txt&offset=0", "half")
+	for _, p := range []string{"drive/b.txt", "drive/b.txt", "drive/a.txt"} {
+		if c := do("DELETE", "/api/files/upload?path="+p, ""); c != 204 {
+			t.Fatalf("cancel %s: %d", p, c)
+		}
+	}
+	if parts, _ := os.ReadDir(filepath.Join(data, "users", "bob", ".uploads")); len(parts) != 0 {
+		t.Fatalf("cancelled pieces are still there: %v", parts)
+	}
+	if got, err := os.ReadFile(filepath.Join(data, "users", "bob", "drive", "a.txt")); err != nil || string(got) != "hello world" {
+		t.Fatalf("cancel touched a finished file: %q %v", got, err)
+	}
 	// Second upload with the same name must not overwrite.
 	do("PUT", "/api/files/upload?path=drive/a.txt&offset=0&final=1", "v2")
 	if _, err := os.Stat(filepath.Join(data, "users", "bob", "drive", "a (2).txt")); err != nil {

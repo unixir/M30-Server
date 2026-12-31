@@ -53,6 +53,7 @@ func (h *Handler) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("POST /api/files/delete", req(http.HandlerFunc(h.delete)))
 	mux.Handle("POST /api/files/trash/empty", req(http.HandlerFunc(h.emptyTrash)))
 	mux.Handle("PUT /api/files/upload", req(http.HandlerFunc(h.upload)))
+	mux.Handle("DELETE /api/files/upload", req(http.HandlerFunc(h.cancelUpload)))
 }
 
 type Entry struct {
@@ -272,7 +273,7 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	home := Home(h.Data, auth.FromContext(r.Context()).Name)
 	rel, _ := filepath.Rel(home, dst)
-	part := filepath.Join(home, ".uploads", strings.ReplaceAll(filepath.ToSlash(rel), "/", "__")+".part")
+	part := partFile(home, rel)
 	if offset == 0 {
 		_ = os.Remove(part)
 	}
@@ -306,6 +307,26 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.changed(r, rel)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// partFile is where the pieces of an unfinished upload are collected.
+func partFile(home, rel string) string {
+	return filepath.Join(home, ".uploads", strings.ReplaceAll(filepath.ToSlash(rel), "/", "__")+".part")
+}
+
+// cancelUpload throws away the pieces of an unfinished upload; a finished file stays.
+func (h *Handler) cancelUpload(w http.ResponseWriter, r *http.Request) {
+	dst, ok := h.resolve(w, r, r.URL.Query().Get("path"))
+	if !ok {
+		return
+	}
+	home := Home(h.Data, auth.FromContext(r.Context()).Name)
+	rel, _ := filepath.Rel(home, dst)
+	if err := os.Remove(partFile(home, rel)); err != nil && !os.IsNotExist(err) {
+		httpx.Error(w, 500, err.Error())
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -4,7 +4,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import Notifier from './components/Notifier'
 import { cx, Progress, Spinner, Toaster } from './components/ui'
-import { api, bytes, clearUploads, resumeUploads, useUploads, type User } from './lib/api'
+import { api, bytes, cancelUploads, clearUploads, resumeUploads, useUploads, type User } from './lib/api'
 import { useNavTop } from './lib/device'
 import Career from './pages/Career'
 import Code from './pages/Code'
@@ -210,7 +210,9 @@ function UploadTray({ top }: { top: boolean }) {
     <motion.div initial={{ y: 40, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className={cx('glass fixed left-4 z-40 w-80 rounded-3xl bg-zinc-900/80 p-4 md:bottom-6 md:left-auto md:right-6', top ? 'bottom-4' : 'bottom-24')}>
       <div className="mb-2 flex items-center justify-between text-sm font-medium">
         {active.length ? <span>Uploading {active.length} file{active.length > 1 ? 's' : ''}…</span> : <span className="flex items-center gap-2"><CheckCircle2 className="size-4 text-emerald-400" />Uploads finished</span>}
-        {!active.length && <button aria-label="Dismiss" onClick={clearUploads} className="cursor-pointer text-zinc-400 hover:text-white"><X className="size-4" /></button>}
+        {active.length
+          ? <button onClick={cancelUploads} className="-my-2 -mr-2 cursor-pointer rounded-xl px-3 py-2 text-rose-300 hover:bg-white/10 hover:text-rose-200">Cancel</button>
+          : <button aria-label="Dismiss" onClick={clearUploads} className="cursor-pointer text-zinc-400 hover:text-white"><X className="size-4" /></button>}
       </div>
       <Progress value={sent / total} />
       <div className="mt-2 max-h-32 space-y-1 overflow-auto text-xs text-zinc-400">

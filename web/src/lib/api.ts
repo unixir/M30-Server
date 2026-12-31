@@ -94,7 +94,7 @@ export const fileUrl = (path: string, inline = false) =>
   `/api/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`
 
 // ---------- uploads (chunked, resumable, global tray) ----------
-export type Upload = { id: number; key: string; name: string; size: number; sent: number; state: 'uploading' | 'done' | 'error'; error?: string }
+export type Upload = { id: number; key: string; name: string; size: number; sent: number; state: 'uploading' | 'done' | 'error'; error?: string; stop: AbortController }
 type Job = { f: File; u: Upload; dir: string; again?: boolean }
 let uploads: Upload[] = []
 const listeners = new Set<() => void>()
@@ -115,9 +115,15 @@ export function clearUploads() {
   uploads = uploads.filter((u) => u.state === 'uploading')
   emit()
 }
+/** Stops everything that is still uploading. Files that already arrived stay. */
+export function cancelUploads() {
+  active().forEach((u) => u.stop.abort())
+  uploads = uploads.filter((u) => u.state === 'error')
+  emit()
+}
 
 const job = (f: File, dir: string, key: string, sent = 0): Job =>
-  ({ f, dir, again: false, u: { id: nextId++, key, name: f.name, size: f.size, sent, state: 'uploading' } })
+  ({ f, dir, again: false, u: { id: nextId++, key, name: f.name, size: f.size, sent, state: 'uploading', stop: new AbortController() } })
 
 /** Uploads files into `dir` (relative to the user's home). Resolves when all are finished. */
 export async function uploadFiles(files: File[], dir: string, onDone?: () => void) {
@@ -126,9 +132,9 @@ export async function uploadFiles(files: File[], dir: string, onDone?: () => voi
   jobs.forEach(({ u }) => mark(u.key, 0))
   void (async () => { // one after the other: storing a hundred photos at once would stall a phone
     for (const { f, u } of jobs) {
-      if (u.state === 'done') continue
+      if (u.state === 'done' || u.stop.signal.aborted) continue
       if (await keep({ key: u.key, user, dir, file: f })) kept.add(u.key)
-      if ((u.state as Upload['state']) === 'done') forget(u.key) // it was faster than the disk
+      if ((u.state as Upload['state']) === 'done' || u.stop.signal.aborted) forget(u.key) // it was faster than the disk, or cancelled
     }
   })()
   await send(jobs)
@@ -159,6 +165,7 @@ async function send(jobs: Job[]) {
   uploads.push(...jobs.map((j) => j.u))
   emit()
   for (const { f, u, dir, again } of jobs) {
+    if (u.stop.signal.aborted && !u.sent) { forget(u.key); continue } // cancelled before its turn
     const path = joinPath(dir, f.name)
     let offset = u.sent
     let retries = 0
@@ -166,11 +173,13 @@ async function send(jobs: Job[]) {
       // The page may have closed after the last piece arrived but before it heard so: don't upload it twice.
       const there = again && await api<Entry[]>(`/api/files?path=${encodeURIComponent(dir)}`).then((l) => l.some((e) => !e.dir && e.name === f.name && e.size === f.size)).catch(() => false)
       if (!there) do {
+        u.stop.signal.throwIfAborted()
         const end = Math.min(f.size, offset + CHUNK)
         const final = end >= f.size ? '&final=1' : ''
         const res = await fetch(`/api/files/upload?path=${encodeURIComponent(path)}&offset=${offset}${final}`, {
-          method: 'PUT', body: f.slice(offset, end), credentials: 'same-origin',
+          method: 'PUT', body: f.slice(offset, end), credentials: 'same-origin', signal: u.stop.signal,
         }).catch(() => null)
+        u.stop.signal.throwIfAborted()
         if (res?.status === 409) { offset = (await res.json()).offset ?? 0; continue }
         if (!res?.ok) {
           if (++retries > 5) throw new Error(res ? (await res.json().catch(() => ({}))).error ?? res.statusText : 'network error')
@@ -186,6 +195,12 @@ async function send(jobs: Job[]) {
       u.state = 'done'
       forget(u.key)
     } catch (e) {
+      if (u.stop.signal.aborted) {
+        forget(u.key)
+        // The pieces that arrived are of no use any more.
+        await fetch(`/api/files/upload?path=${encodeURIComponent(path)}`, { method: 'DELETE', credentials: 'same-origin' }).catch(() => null)
+        continue
+      }
       u.state = 'error'
       u.error = (e as Error).message
       release(u.key) // tried again after the next refresh or login
