@@ -963,6 +963,8 @@ func refused(status int, body string, began bool) error {
 		return errTooLong
 	case status == 503 || strings.Contains(low, "loading model"):
 		return waitErr{note: "The model is still loading. Your answer starts by itself when it's ready.", past: "The model was still loading. I waited for it."}
+	case strings.Contains(low, "image input is not supported"): // a 500, but trying again can't help
+		return errors.New("This model can't read pictures. Send the message without the picture, or pick another model.")
 	case status >= 500 || status == 429 || status == 408:
 		return waitErr{note: "The model had a problem. Trying again.", past: "The model had a problem. I tried again.", broken: true}
 	}

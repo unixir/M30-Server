@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,14 +107,17 @@ func TestCoach(t *testing.T) {
 	}
 
 	var got Question
+	letter := func(q Question, text string) string { return string(rune('a' + slices.Index(q.Choices, text))) } // the choices are shuffled
 	mcq, short := v.Open[0], v.Open[6]
-	if c := do("POST", "/api/career/answer", `{"id":"`+mcq.ID+`","given":"b"}`, &got); c != 200 || !got.Correct || got.Answer != "B" || got.Explain == "" {
+	right := letter(mcq, "b")
+	if c := do("POST", "/api/career/answer", `{"id":"`+mcq.ID+`","given":"`+right+`"}`, &got); c != 200 || !got.Correct || got.Answer != strings.ToUpper(right) || got.Explain == "" {
 		t.Fatalf("mcq right: %d %+v", c, got)
 	}
-	if c := do("POST", "/api/career/answer", `{"id":"`+mcq.ID+`","given":"b"}`, nil); c != 404 {
+	if c := do("POST", "/api/career/answer", `{"id":"`+mcq.ID+`","given":"`+right+`"}`, nil); c != 404 {
 		t.Fatalf("answering twice: %d", c)
 	}
-	do("POST", "/api/career/answer", `{"id":"`+v.Open[1].ID+`","given":"A"}`, &got)
+	wrong := letter(v.Open[1], "a")
+	do("POST", "/api/career/answer", `{"id":"`+v.Open[1].ID+`","given":"`+wrong+`"}`, &got)
 	if got.Correct {
 		t.Fatal("wrong mcq answer marked right")
 	}
@@ -142,7 +146,7 @@ func TestCoach(t *testing.T) {
 	if code := do("POST", "/api/career/ask", `{"q":"what next?"}`, &c); code != 200 || c.A != "Study EF Core." {
 		t.Fatalf("ask: %d %+v", code, c)
 	}
-	if p := prompts[len(prompts)-1]; !strings.Contains(p, "they said: A") || !strings.Contains(p, "what next?") {
+	if p := prompts[len(prompts)-1]; !strings.Contains(p, "they said: "+wrong) || !strings.Contains(p, "what next?") {
 		t.Fatalf("chat prompt lacks the misses or the question: %s", p)
 	}
 }
@@ -165,5 +169,32 @@ func TestStreak(t *testing.T) {
 	add(0, 7)
 	if n := streak(done, now); n != 2 {
 		t.Fatalf("goal met today: streak %d, want 2", n)
+	}
+}
+
+func TestMix(t *testing.T) {
+	at := map[string]int{}
+	for range 200 {
+		q := Question{Choices: []string{"a", "b", "c", "d"}, Answer: "B", Explain: "because"}
+		mix(&q)
+		if q.Choices[q.Answer[0]-'A'] != "b" {
+			t.Fatalf("the right answer got lost: %+v", q)
+		}
+		at[q.Answer]++
+	}
+	if len(at) != 4 {
+		t.Errorf("the right answer only lands on %v", at)
+	}
+	for _, q := range []Question{
+		{Choices: []string{"x", "y", "All of the above"}, Answer: "C"},
+		{Choices: []string{"x", "y", "A and B"}, Answer: "C"},
+		{Choices: []string{"x", "y", "z"}, Answer: "C", Explain: "Option A is wrong because..."},
+	} {
+		for range 30 {
+			mix(&q)
+			if q.Answer != "C" {
+				t.Fatalf("shuffled choices that depend on their order: %+v", q)
+			}
+		}
 	}
 }

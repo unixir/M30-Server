@@ -5,15 +5,17 @@ package career
 
 import (
 	"context"
-	"crypto/rand"
+	crand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -536,6 +538,7 @@ func (s *Service) questions(ctx context.Context, st State) ([]Question, error) {
 			if len(q.Choices) < 2 || len(q.Choices) > 6 || len(q.Answer) != 1 || int(q.Answer[0]-'A') >= len(q.Choices) || q.Answer[0] < 'A' {
 				continue
 			}
+			mix(&q)
 		} else if q.Kind == "code" {
 			if !slices.Contains(langs, q.Lang) {
 				q.Lang = "csharp"
@@ -556,6 +559,19 @@ func (s *Service) questions(ctx context.Context, st State) ([]Question, error) {
 		return nil, errors.New("the AI wrote no usable questions")
 	}
 	return qs, nil
+}
+
+// fixedOrder finds choices and explanations that only make sense in the order they were written.
+var fixedOrder = regexp.MustCompile(`(?i)\b(above|below)\b|\b(first|second|third|fourth|last|other) (option|choice|answer)|\b(option|choice|answer)s? \(?[A-F]\b|\b[A-F] (and|or) [A-F]\b|\([A-F]\)`)
+
+// mix shuffles a question's choices: the AI puts the right one at B most of the time, which gives it away.
+func mix(q *Question) {
+	if fixedOrder.MatchString(strings.Join(q.Choices, "\n") + "\n" + q.Explain) {
+		return
+	}
+	right := q.Choices[q.Answer[0]-'A']
+	rand.Shuffle(len(q.Choices), func(i, k int) { q.Choices[i], q.Choices[k] = q.Choices[k], q.Choices[i] })
+	q.Answer = string(rune('A' + slices.Index(q.Choices, right)))
 }
 
 // profile is what the AI knows about the owner: target, resume, work log, how the quizzes went.
@@ -678,7 +694,7 @@ func clip(s string, n int) string {
 
 func newID() string {
 	b := make([]byte, 8)
-	rand.Read(b)
+	crand.Read(b)
 	return hex.EncodeToString(b)
 }
 
