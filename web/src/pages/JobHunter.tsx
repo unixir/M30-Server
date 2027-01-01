@@ -1,9 +1,10 @@
-import { Archive, ArchiveRestore, Briefcase, ClipboardPaste, Download, ExternalLink, FileText, Mail, Mailbox, Play, Plus } from 'lucide-react'
+import { Archive, ArchiveRestore, Briefcase, ClipboardPaste, Download, ExternalLink, FileText, Mail, Mailbox, Play, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, Card, Empty, Input, Modal, PageHeader, toast } from '../components/ui'
 import { api, bytes, fileUrl, useApi, useUS1, type Entry } from '../lib/api'
+import { pdfText } from '../lib/pdf'
 
 type Job = { ID: string; Source: string; Title: string; Company: string; Location: string; URL: string; Status: string; Match: number; ApplyEmail: string; RemoteIntl: boolean; Folder: string; Seen: string; Reason: string; MakeErr: string; Pending: string[] | null; Stage?: string; StageAt?: string; Stashed?: boolean }
 
@@ -209,6 +210,7 @@ function SettingsCard() {
         {st.lastError && <div className="text-rose-300">Last problem: {st.lastError}</div>}
         <div>Claude use, last {days.length || 0} day(s): <b className="text-zinc-200">{sum('calls')}</b> calls · read <b className="text-zinc-200">{k(sum('input'))}</b> tokens · wrote <b className="text-zinc-200">{k(sum('output'))}</b>{days.length > 0 && <> · today {k(days[days.length - 1][1].input + days[days.length - 1][1].output)}</>}</div>
       </div>
+      <Resumes />
       <form onSubmit={save} className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-sm text-zinc-400">Search every (hours)
@@ -252,6 +254,74 @@ function SettingsCard() {
       </form>
       <KeysForm keys={data.keys ?? {}} reload={reload} />
     </Card>
+  )
+}
+
+type Resume = { name?: string; headline?: string; summary?: string; contact?: string[]; links?: string[]; skills?: { label: string; items: string }[]; experience?: { company: string; role: string; location: string; period: string; bullets: string[] }[]; projects?: { name: string; tech: string; description: string; links: string }[]; education?: { degree: string; school: string; period: string }[] }
+type Saved = { id: string; name: string; added: string; active: boolean; resume: Resume }
+
+// The resume that jobs are scored against and that every tailored resume and cover letter is made from.
+function Resumes() {
+  const { data, error, reload } = useApi<{ list: Saved[]; busy: string; error: string }>('/api/jobhunter/resumes')
+  const [sending, setSending] = useState(false)
+  const busy = !!data?.busy
+  useEffect(() => { // poll only while a PDF is being read
+    if (!busy) return
+    const t = setInterval(reload, 4000)
+    return () => clearInterval(t)
+  }, [busy, reload])
+  if (error || !data) return null
+  const run = async (f: () => Promise<unknown>, msg: string) => { try { await f(); toast(msg) } catch (err) { toast((err as Error).message, 'err') } reload() }
+  const upload = async (f: File) => {
+    setSending(true)
+    await run(async () => {
+      if (f.size > 15_000_000) throw new Error('That PDF is over 15 MB')
+      await api('/api/jobhunter/resumes', { method: 'POST', body: { name: f.name.slice(0, 200), text: await pdfText(f, true) } })
+    }, 'Reading your resume: this takes a few minutes')
+    setSending(false)
+  }
+  const use = (r: Saved) => run(() => api('/api/jobhunter/resumes', { method: 'PUT', body: { id: r.id } }), `Now using ${r.name}`)
+  const remove = (r: Saved) => confirm(`Delete ${r.name}? This can't be undone.`) && run(() => api(`/api/jobhunter/resumes?id=${r.id}`, { method: 'DELETE' }), 'Deleted')
+  return (
+    <section className="mb-4 rounded-2xl bg-white/[0.04] p-3 text-sm" aria-label="Your resume">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-medium text-zinc-200">Your resume</h3>
+        <label className={`inline-flex h-9 cursor-pointer items-center gap-2 rounded-2xl border border-white/10 px-3 text-zinc-200 focus-within:outline-2 focus-within:outline-violet-400 hover:bg-white/[0.06] ${busy || sending ? 'pointer-events-none opacity-50' : ''}`}>
+          <FileText className="size-4" />Add a PDF
+          <input type="file" accept="application/pdf,.pdf" className="sr-only" disabled={busy || sending} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) upload(f) }} />
+        </label>
+      </div>
+      <ul className="space-y-2">
+        {data.list.map((r) => (
+          <li key={r.id} className={`rounded-xl p-2 ${r.active ? 'bg-emerald-500/10' : 'bg-black/20'}`}>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="min-w-0 flex-1 wrap-anywhere text-zinc-200">{r.name}<span className="block text-xs text-zinc-500">{r.resume.headline}</span></span>
+              {r.active ? <span className="text-xs font-medium text-emerald-300">In use</span> : <>
+                <Button type="button" className="h-9" onClick={() => use(r)}>Use this one</Button>
+                <button type="button" aria-label={`Delete ${r.name}`} onClick={() => remove(r)} className="cursor-pointer p-2 text-zinc-500 hover:text-rose-300"><Trash2 className="size-4" /></button>
+              </>}
+            </div>
+            <details className="mt-1 text-xs text-zinc-400"><summary className="cursor-pointer">Check what was read</summary><ResumeText r={r.resume} /></details>
+          </li>
+        ))}
+      </ul>
+      {busy && <p role="status" className="mt-2 text-violet-300">Reading {data.busy}… You can leave this page.</p>}
+      {data.error && <p role="alert" className="mt-2 text-rose-300">Could not read {data.error}</p>}
+      <p className="mt-2 text-xs text-zinc-500">New jobs are scored against the resume in use, and every resume and cover letter is made from it. Jobs already in the list keep their score.</p>
+    </section>
+  )
+}
+
+function ResumeText({ r }: { r: Resume }) {
+  return (
+    <div className="mt-2 max-h-96 space-y-2 overflow-auto wrap-anywhere">
+      <p><b className="text-zinc-200">{r.name}</b><br />{[...(r.contact ?? []), ...(r.links ?? [])].join(' · ')}</p>
+      <p>{r.summary}</p>
+      {r.skills?.map((s, i) => <p key={i}><b className="text-zinc-300">{s.label}:</b> {s.items}</p>)}
+      {r.experience?.map((e, i) => <div key={i}><b className="text-zinc-300">{[e.role, e.company, e.location, e.period].filter(Boolean).join(', ')}</b><ul className="list-disc pl-4">{e.bullets?.map((b, k) => <li key={k}>{b}</li>)}</ul></div>)}
+      {r.projects?.map((p, i) => <p key={i}><b className="text-zinc-300">{p.name}</b> {p.tech && `(${p.tech})`} {p.description} {p.links}</p>)}
+      {r.education?.map((e, i) => <p key={i}>{[e.degree, e.school, e.period].filter(Boolean).join(', ')}</p>)}
+    </div>
   )
 }
 

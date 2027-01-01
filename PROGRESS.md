@@ -129,6 +129,7 @@ All three scripts live in `deploy/phone/`. Ports: web + WebDAV `8080`, FTP `2121
 - **Waiting on the user:** `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token` on the PC) and the `MAIL_*` values in `/data/srv/jobhunter/.env`. Until the token exists the daemon does nothing and says so in Settings.
 - Admin panel: Settings > Job hunter (frequency, match %, titles, locations, pause, Run now). The daemon re-reads `config.json` every 30 s. Code: `server/internal/jobhunter`.
 - **Resumes and cover letters are made only on request (2026-12-15):** each match's window on the Job Hunter page has "Create resume" and "Create cover letter". A click (`POST /api/jobhunter/make`) drops `/srv/jobhunter/requests/<kind>-<hash>.json`; the daemon handles it on its next 30 s tick and deletes it. Older matches whose posting text was dropped get it again from the Himalayas API or the posting page.
+- **Switching the resume (2027-01-01):** Job Hunter page → "Your resume" → Add a PDF. The page reads the PDF's text, the chosen AI (Claude or US-1) copies it into the daemon's `resume.json` format, `checkParsed` refuses words that aren't in the PDF and results with parts missing (one retry). Nothing changes until "Use this one". Saved in `/srv/jobhunter/resumes/`; `internal/jobhunter/resumes.go`. The daemon's own filters still look for .NET/React jobs only.
 - Update it with `JobHunter/deploy.sh` (never overwrites the phone's resume/config/.env).
 
 ## Debloat (2026-12-09, reversible, survived a reboot)

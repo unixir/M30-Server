@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { Navigate, useLocation } from 'react-router-dom'
 import { useUser } from '../App'
 import { Button, cx, IconButton, Md, Modal, Progress, Spinner, toast } from '../components/ui'
+import { pdfText } from '../lib/pdf'
 import { api, ApiError, shrink, useApi, useUS1 } from '../lib/api'
 import { flush, newId, onAccepted, post, unpost, useOutbox, watchRun, type Attach, type Msg, type Out, type RunState, type Step, type Web } from '../lib/chatrun'
 
@@ -22,20 +23,6 @@ const IMG_PX = 768 // smaller than Claude's 1568: the PC reads image tokens slow
 const ACCEPT = '.txt,.md,.csv,.tsv,.json,.log,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,.go,.java,.kt,.c,.h,.cpp,.cs,.rs,.sh,.ps1,.sql,.yaml,.yml,.ini,.toml,.pdf,text/*,application/pdf'
 // Phones have no Shift+Enter: there Enter adds a line and the Send button sends, as on Claude's page.
 const TOUCH = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
-
-async function pdfText(f: File) {
-  const pdfjs = await import('pdfjs-dist') // loaded only when a PDF is attached (it's large)
-  pdfjs.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default
-  const doc = await pdfjs.getDocument({ data: await f.arrayBuffer() }).promise
-  const pages: string[] = []
-  for (let i = 1; i <= doc.numPages; i++) {
-    const items = (await (await doc.getPage(i)).getTextContent()).items
-    pages.push(items.map((it) => ('str' in it ? it.str + (it.hasEOL ? '\n' : '') : '')).join(''))
-  }
-  const text = pages.join('\n\n').trim()
-  if (!text) throw new Error(`${f.name} has no text to read (a scanned PDF?)`)
-  return text
-}
 
 async function readFile(f: File, vision: boolean): Promise<Attach> {
   if (f.type.startsWith('image/')) {

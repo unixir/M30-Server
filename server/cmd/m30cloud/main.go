@@ -117,6 +117,7 @@ func main() {
 	us1Dir, jhDir := filepath.Join(data, "us1"), os.Getenv("M30_JOBHUNTER_DIR")
 	st := &stocks.Service{DB: db, Work: filepath.Join(data, "stocks-work"), JobHunterDir: jhDir, US1: os.Getenv("M30_LOCALAI_URL"), US1Dir: us1Dir, Mini: os.Getenv("M30_LOCALAI_MINI_URL"), MiniKey: os.Getenv("M30_LOCALAI_MINI_KEY")} // admin-only stock analyst
 	st.Routes(mux, au.Require)
+	jh.Claude = st.AskClaude
 	// UniSense-1 (US-1): chat with the LLM on the owner's PC, relayed over the home Wi-Fi (admin-only, off if unset).
 	// Improve has Claude review what US-1 did for each app since last time, grade it and rewrite its instructions.
 	// Career coach: a study plan, 10 daily questions and a chat for moving into a full-stack .NET job (admin-only).

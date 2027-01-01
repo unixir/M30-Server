@@ -3,6 +3,7 @@
 package jobhunter
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -25,6 +26,9 @@ import (
 type Service struct {
 	Dir string // empty = feature off
 	US1 string // UniSense-1 (llama-server on the PC): "us-1" may only be chosen while it answers
+
+	Claude func(ctx context.Context, system, prompt string) (string, int, int, error) // reads a new resume (resumes.go)
+	res    resumeJob
 }
 
 func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler) {
@@ -49,6 +53,10 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("POST /api/jobhunter/add", admin(s.add))
 	mux.Handle("PUT /api/jobhunter/stage", admin(s.setStage))
 	mux.Handle("PUT /api/jobhunter/keys", admin(s.putKeys))
+	mux.Handle("GET /api/jobhunter/resumes", admin(s.getResumes))
+	mux.Handle("POST /api/jobhunter/resumes", admin(s.addResume))
+	mux.Handle("PUT /api/jobhunter/resumes", admin(s.useResume))
+	mux.Handle("DELETE /api/jobhunter/resumes", admin(s.deleteResume))
 }
 
 // boardKeys are the job-board API keys the panel may set in the daemon's .env (it re-reads .env every 30 s).
