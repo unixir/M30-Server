@@ -4,7 +4,9 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api, bytes, duration } from '../../lib/api'
 import { download, type Item, type Source } from '../../lib/gallery'
+import { photo } from '../../lib/photocache'
 import { cx, IconButton, Spinner } from '../ui'
+import { Photo } from './Photo'
 
 const MapView = lazy(() => import('./MapView'))
 type Details = { size: number; width: number; height: number; camera: string; seconds: number; lat?: number; lon?: number }
@@ -41,7 +43,7 @@ function Open({ items, index, setIndex, source, act, paused }: Parameters<typeof
   const reset = (smooth = false) => { Object.assign(g.current, { s: 1, x: 0, y: 0 }); place(smooth) }
   useEffect(() => { reset(); stage.current?.focus() }, [p.id]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { // the neighbours, so that a swipe shows them at once
-    for (const n of [items[index + 1], items[index - 1]]) if (n?.kind === 'image') new Image().src = source.pic(n, 'view')
+    for (const n of [items[index + 1], items[index - 1]]) if (n?.kind === 'image') void photo(source.pic(n, 'view')).then((u) => { const i = new Image(); i.onload = i.onerror = () => URL.revokeObjectURL(u); i.src = u })
   }, [index, items, source])
   useEffect(() => {
     const old = document.body.style.overflow
@@ -161,7 +163,7 @@ function Open({ items, index, setIndex, source, act, paused }: Parameters<typeof
         <div className="flex h-12 items-center justify-center gap-[2px] overflow-hidden py-1" aria-hidden>
           {near.map((n) => (
             <button key={n.id} tabIndex={-1} onClick={() => setIndex(items.indexOf(n))} className={cx('h-10 shrink-0 cursor-pointer overflow-hidden rounded-sm transition-all', n === p ? 'mx-2 w-10' : 'w-6 opacity-70')}>
-              <img src={source.pic(n, 'thumb')} alt="" className="size-full object-cover" />
+              <Photo src={source.pic(n, 'thumb')} alt="" className="size-full object-cover" />
             </button>
           ))}
         </div>
@@ -185,9 +187,9 @@ function Picture({ small, full, alt }: { small: string; full: string; alt: strin
   const [state, set] = useState<'wait' | 'ok' | 'err'>('wait')
   return (
     <div className="relative flex size-full items-center justify-center">
-      {state !== 'ok' && <img src={small} alt="" draggable={false} className="absolute size-full object-contain blur-[2px]" />}
+      {state !== 'ok' && <Photo src={small} alt="" draggable={false} className="absolute size-full object-contain blur-[2px]" />}
       {state === 'err' && <span className="absolute rounded-full bg-black/70 px-4 py-2 text-sm">This photo can't be loaded right now</span>}
-      <img src={full} alt={alt} draggable={false} onLoad={() => set('ok')} onError={() => set('err')} className={cx('relative max-h-full max-w-full object-contain', state !== 'ok' && 'opacity-0')} />
+      <Photo src={full} alt={alt} draggable={false} onLoad={() => set('ok')} onError={() => set('err')} className={cx('relative max-h-full max-w-full object-contain', state !== 'ok' && 'opacity-0')} />
     </div>
   )
 }

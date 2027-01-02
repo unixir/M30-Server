@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { api, bytes, uploadFiles } from '../../lib/api'
 import { plural, timeline, type Item } from '../../lib/gallery'
 import { arrange, even, MAX_PHOTOS, MAX_ZOOM, moveDivider, PLANS, visible, type Crop, type Divider, type Weights } from '../../lib/layout'
+import { photo } from '../../lib/photocache'
 import { Button, cx, Modal, Spinner, toast } from '../ui'
 import { PhotoList } from './PhotoList'
 
@@ -79,10 +80,11 @@ function usePictures(items: Item[]) {
         c.height = Math.max(1, Math.round(img.naturalHeight * k))
         const g = c.getContext('2d')
         g?.drawImage(img, 0, 0, c.width, c.height)
+        URL.revokeObjectURL(img.src)
         done(g ? c : 'failed')
       }
       img.onerror = () => { done('failed'); toast(`${p.path?.split('/').pop() ?? 'A photo'} can’t be shown`, 'err') }
-      img.src = CHOOSE.pic(p, 'view')
+      void photo(CHOOSE.pic(p, 'view')).then((u) => { img.src = u })
     }
   }, [items])
   return pics

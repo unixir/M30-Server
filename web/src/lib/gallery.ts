@@ -1,4 +1,5 @@
 import { api, fileUrl, type Photo } from './api'
+import { forget } from './photocache'
 
 /** One picture or video, wherever it comes from. Of somebody else's photo there is no path. */
 export type Item = Pick<Photo, 'id' | 'taken' | 'kind'> & { path?: string; fav?: boolean; mine?: boolean; by?: string; days?: number; size?: number; group?: number }
@@ -69,6 +70,7 @@ export const fixedSource = (key: string, items: Item[]): Source => ({
 
 /** Sends ids in groups: the server takes 1000 at a time. */
 export async function act(path: string, items: Item[], extra: object = {}) {
+  if (/^\/api\/photos\/(hide|delete)$/.test(path)) void forget(items.map((p) => p.id)) // before it is asked: part of it may work
   for (let i = 0; i < items.length; i += 1000) await api(path, { body: { ids: items.slice(i, i + 1000).map((p) => p.id), ...extra } })
 }
 

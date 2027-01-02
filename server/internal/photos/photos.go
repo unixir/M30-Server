@@ -69,6 +69,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("POST /api/photos/favorite", req(http.HandlerFunc(s.favorite)))
 	mux.Handle("GET /api/photos/months", req(http.HandlerFunc(s.months)))
 	mux.Handle("GET /api/photos/similar", req(http.HandlerFunc(s.similarPhotos)))
+	mux.Handle("POST /api/photos/kept", req(http.HandlerFunc(s.kept)))
 	mux.Handle("GET /api/photos/{id}/thumb", req(http.HandlerFunc(s.thumb)))
 	mux.Handle("GET /api/photos/{id}/view", req(http.HandlerFunc(s.view)))
 	mux.Handle("POST /api/photos/rescan", req(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -268,8 +269,8 @@ func ParseExifTime(s string) (time.Time, bool) {
 func (s *Service) lookup(w http.ResponseWriter, r *http.Request) (id int64, file, kind string, ok bool) {
 	u := auth.FromContext(r.Context())
 	id, _ = strconv.ParseInt(r.PathValue("id"), 10, 64)
-	var rel string
-	if err := s.DB.QueryRow(`SELECT path,kind FROM photos WHERE id=? AND user_id=?`, id, u.ID).Scan(&rel, &kind); err != nil {
+	var rel, mark string
+	if err := s.DB.QueryRow(`SELECT path,kind,substr(sha,1,8) FROM photos WHERE id=? AND user_id=?`, id, u.ID).Scan(&rel, &kind, &mark); err != nil {
 		httpx.Error(w, 404, "photo not found")
 		return 0, "", "", false
 	}
@@ -278,7 +279,39 @@ func (s *Service) lookup(w http.ResponseWriter, r *http.Request) (id int64, file
 		httpx.Error(w, 400, err.Error())
 		return 0, "", "", false
 	}
+	w.Header().Set("X-Photo", mark)
 	return id, file, kind, true
+}
+
+// kept tells a browser which of the photos it keeps (id -> mark, see lookup) it has to drop: gone, hidden or changed.
+func (s *Service) kept(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Photos map[int64]string }
+	if !httpx.Read(w, r, &b) {
+		return
+	}
+	rows, err := s.DB.Query(`SELECT id,substr(sha,1,8) FROM photos WHERE user_id=?`, auth.FromContext(r.Context()).ID)
+	if failed(w, err) {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var mark string
+		if failed(w, rows.Scan(&id, &mark)) {
+			return
+		}
+		if b.Photos[id] == mark {
+			delete(b.Photos, id)
+		}
+	}
+	if failed(w, rows.Err()) { // never "all gone" after half a list
+		return
+	}
+	gone := []int64{}
+	for id := range b.Photos {
+		gone = append(gone, id)
+	}
+	httpx.JSON(w, 200, map[string]any{"gone": gone})
 }
 
 func (s *Service) cachePath(id int64, variant string) string {

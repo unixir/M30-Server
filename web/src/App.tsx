@@ -6,6 +6,7 @@ import Notifier from './components/Notifier'
 import { cx, Progress, Spinner, Toaster } from './components/ui'
 import { api, bytes, cancelUploads, clearUploads, resumeUploads, useUploads, type User } from './lib/api'
 import { useNavTop } from './lib/device'
+import { forgetAll } from './lib/photocache'
 import Career from './pages/Career'
 import Code from './pages/Code'
 import Dashboard from './pages/Dashboard'
@@ -59,7 +60,7 @@ export default function App() {
       ) : !state.user ? (
         <Login setup={state.setupNeeded} onDone={refresh} />
       ) : (
-        <UserCtx.Provider value={{ user: state.user, logout: () => api('/api/auth/logout', { method: 'POST' }).finally(refresh) }}>
+        <UserCtx.Provider value={{ user: state.user, logout: () => { void forgetAll(); return api('/api/auth/logout', { method: 'POST' }).finally(refresh) } }}>
           <BrowserRouter>
             <Shell />
           </BrowserRouter>

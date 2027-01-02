@@ -4,6 +4,7 @@ import { useNavTop } from '../../lib/device'
 import { bytes } from '../../lib/api'
 import { weight, type Item, type Source } from '../../lib/gallery'
 import { cx } from '../ui'
+import { Photo } from './Photo'
 
 const COLS = [[2, 4], [3, 6], [5, 9], [7, 13]] // phone, wide screen
 const SIZE = 'm30.gallery.size'
@@ -128,7 +129,7 @@ export function Grid({ items, source, size, setSize, selected, onSelect, onOpen 
                     aria-label={`${p.kind === 'video' ? 'Video' : 'Photo'}, ${new Date(p.taken * 1000).toLocaleDateString(undefined, { dateStyle: 'long' })}${p.fav ? ', favourite' : ''}`}
                     onClick={() => { if (skipClick.current) { skipClick.current = false; return } if (selected) toggle([p], !on); else onOpen(i) }}
                     className="relative aspect-square cursor-pointer overflow-hidden bg-white/5 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-blue-400">
-                    <img src={source.pic(p, 'thumb')} alt="" loading="lazy" decoding="async" draggable={false} className={cx('size-full object-cover transition', on && 'scale-95 opacity-60')} />
+                    <Photo src={source.pic(p, 'thumb')} alt="" lazy decoding="async" draggable={false} className={cx('size-full object-cover transition', on && 'scale-95 opacity-60')} />
                     {p.kind === 'video' && <Play className="absolute bottom-1.5 right-1.5 size-4 drop-shadow" fill="white" />}
                     {p.fav && <Heart className="absolute bottom-1.5 left-1.5 size-4 drop-shadow" fill="white" />}
                     {p.size !== undefined && <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 pb-1 pt-4 text-center text-xs">{bytes(p.size)}</span>}
