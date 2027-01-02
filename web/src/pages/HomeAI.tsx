@@ -74,6 +74,7 @@ export default function HomeAI() {
   const box = useRef<HTMLTextAreaElement>(null)
   const [web, setWeb] = useState(() => localStorage.getItem('homeai.web') !== '0') // may US-1 search the web when it isn't sure?
   useEffect(() => { localStorage.setItem('homeai.web', web ? '1' : '0') }, [web])
+  const [think, setThink] = useState(false) // for the next question only: it takes minutes
   const [menu, setMenu] = useState(false)
   const [picking, setPicking] = useState(false) // the chat list, opened on phones
   const { data: info } = useApi<{ pc: string }>(user.admin ? '/api/localai/info' : null)
@@ -223,8 +224,8 @@ export default function HomeAI() {
     if ((!text && !files.length) || reading || (chat && !msgs)) return
     const id = chat?.id ?? newId()
     stick.current = true
-    post({ user: user.id, id, key: newId(), title: chat?.title ?? (text || files[0].name).slice(0, 60), by: target, system: learned(target), web, msg: { role: 'user', content: text, attach: files.length ? files : undefined } })
-    setCur(id); setQ(''); setFiles([])
+    post({ user: user.id, id, key: newId(), title: chat?.title ?? (text || files[0].name).slice(0, 60), by: target, system: learned(target), web, think, msg: { role: 'user', content: text, attach: files.length ? files : undefined } })
+    setCur(id); setQ(''); setFiles([]); setThink(false)
   }
   // A question that wasn't taken yet goes back into the message box.
   const takeBack = (o: Out) => {
@@ -244,7 +245,7 @@ export default function HomeAI() {
     if (sending) mine.forEach(takeBack) // it may have arrived all the same, so stop it there too
     api(`/api/localai/chats/${cur}/run`, { method: 'DELETE' }).catch((e) => { if (!sending) toast(`Couldn't stop it: ${(e as Error).message}`, 'err') })
   }
-  const retry = () => { stick.current = true; post({ user: user.id, id: cur!, key: newId(), title: chat!.title, by: target, system: learned(target), web, again: true }) }
+  const retry = () => { stick.current = true; post({ user: user.id, id: cur!, key: newId(), title: chat!.title, by: target, system: learned(target), web, think, again: true }); setThink(false) }
   const compactNow = async () => {
     if (!msgs || busy || !cur) return
     try {
@@ -286,10 +287,9 @@ export default function HomeAI() {
                 <MenuItem icon={target === 'pc' ? <Check className="size-4" /> : <Bot className="size-4" />} onClick={() => setTarget('pc')}>US-1 on {pc}</MenuItem>
                 <MenuItem icon={target === 'mini' ? <Check className="size-4" /> : <Bot className="size-4" />} onClick={() => setTarget('mini')} disabled={mini === 'none' || mini === 'disabled'}>US-1 Mini on this M30{mini === 'none' ? ': not installed' : mini === 'disabled' ? ': off in Settings' : ''}</MenuItem>
                 <div className="my-1 border-t border-white/10" />
-                <button type="button" role="switch" aria-checked={web} onClick={(e) => { e.stopPropagation(); setWeb(!web) }} className="flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-zinc-200 hover:bg-white/10">
-                  <Globe className="size-4" /><span className="min-w-0 flex-1">Web search</span>
-                  <span className={cx('flex h-5 w-9 shrink-0 rounded-full p-0.5 transition', web ? 'justify-end bg-[#d97757]' : 'bg-zinc-600')}><i className="size-4 rounded-full bg-white" /></span>
-                </button>
+                <Switch icon={<Globe className="size-4" />} on={web} set={setWeb}>Web search</Switch>
+                {target === 'pc' && <Switch icon={<Brain className="size-4" />} on={think} set={setThink}>Think first (next question)</Switch>}
+                {target === 'pc' && think && <p className="px-3 pb-2 text-xs text-zinc-500">For hard tasks: better answers, but often 5 to 20 minutes.</p>}
                 <p className="px-3 py-2 text-xs text-zinc-500">{model && <>{model}. </>}{web ? 'When US-1 is less than 50% sure, its search words go to a search service. Everything else stays at home.' : 'Nothing goes to the cloud.'}</p>
               </div>
             </>}
@@ -410,6 +410,15 @@ function Row({ icon, label, children }: { icon: ReactNode; label: string; childr
 function Log({ log }: { log: string[] }) {
   if (!log.length) return null
   return <Row icon={<Info className="size-5" />} label={log.length === 1 ? log[0].slice(6) : `${log.length} interruptions on the way`}>{log.map((l, i) => <p key={i} className="py-0.5">{l}</p>)}</Row>
+}
+
+function Switch({ icon, on, set, children }: { icon: ReactNode; on: boolean; set: (on: boolean) => void; children: ReactNode }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} onClick={(e) => { e.stopPropagation(); set(!on) }} className="flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-zinc-200 hover:bg-white/10">
+      {icon}<span className="min-w-0 flex-1">{children}</span>
+      <span className={cx('flex h-5 w-9 shrink-0 rounded-full p-0.5 transition', on ? 'justify-end bg-[#d97757]' : 'bg-zinc-600')}><i className="size-4 rounded-full bg-white" /></span>
+    </button>
+  )
 }
 
 function Searched({ web }: { web: Web }) {

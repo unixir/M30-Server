@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -204,6 +205,31 @@ func TestRunTriesAgain(t *testing.T) {
 			t.Fatalf("%+v", m)
 		}
 	})
+}
+
+func TestThinkFirst(t *testing.T) {
+	onlyThinks := func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm\"}}]}\n\ndata: [DONE]\n\n")
+	}
+	release := make(chan bool)
+	f := newFake(t, 32768, func(w http.ResponseWriter, r *http.Request) { <-release; say("one")(w, r) }, onlyThinks, say("two"))
+	p := newPage(t, t.TempDir(), f.URL)
+	p.ask("k1", "easy")
+	if c, b := p.do("POST", "/a/run", `{"key":"k2","by":"pc","think":true,"msg":{"content":"hard"}}`); c != 200 {
+		t.Fatal(c, b)
+	}
+	close(release)
+	for i := 0; len(f.asked()) < 3 && i < 500; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	p.finish()
+	var got []bool
+	for _, a := range f.asked() {
+		got = append(got, strings.Contains(a, `"enable_thinking":true`))
+	}
+	if !slices.Equal(got, []bool{false, true, false}) { // the waiting question thinks; its retry after an empty answer doesn't
+		t.Fatalf("thinking per request: %v", got)
+	}
 }
 
 func TestRunWaitsForThePCAndSurvivesARestart(t *testing.T) {

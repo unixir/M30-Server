@@ -63,6 +63,7 @@ type job struct {
 	System  string    `json:"system"`
 	Compact bool      `json:"compact"` // only shorten the chat, no answer
 	Web     bool      `json:"web"`     // may search the web
+	Think   bool      `json:"think"`   // reasons before it answers: better on hard tasks, several times slower
 	Started time.Time `json:"started"`
 	Next    []queued  `json:"next,omitempty"` // questions sent meanwhile, answered after this one
 }
@@ -72,6 +73,7 @@ type queued struct {
 	By     string  `json:"by"`
 	System string  `json:"system"`
 	Web    bool    `json:"web"`
+	Think  bool    `json:"think"`
 	Msg    chatMsg `json:"msg"`
 }
 
@@ -188,9 +190,9 @@ func jobFile(file string) string { return strings.TrimSuffix(file, ".json") + ".
 func (c *Chats) start(w http.ResponseWriter, r *http.Request) {
 	f := c.file(r)
 	var q struct {
-		Key, Title, By, System string
-		Msg                    *chatMsg
-		Again, Compact, Web    bool
+		Key, Title, By, System     string
+		Msg                        *chatMsg
+		Again, Compact, Web, Think bool
 	}
 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxChat))
 	if err != nil {
@@ -234,14 +236,14 @@ func (c *Chats) start(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		j := cur.job
-		j.Next = append(slices.Clone(j.Next), queued{q.Key, q.By, q.System, q.Web, *q.Msg})
+		j.Next = append(slices.Clone(j.Next), queued{q.Key, q.By, q.System, q.Web, q.Think, *q.Msg})
 		if err := writeFile(jobFile(f), j); err != nil {
 			httpx.Error(w, 500, "couldn't save the message: "+err.Error())
 			return
 		}
 		cur.queue(j.Next)
 	} else if !known {
-		j := job{Key: q.Key, By: q.By, System: q.System, Compact: q.Compact, Web: q.Web, Started: time.Now()}
+		j := job{Key: q.Key, By: q.By, System: q.System, Compact: q.Compact, Web: q.Web, Think: q.Think, Started: time.Now()}
 		if q.Msg != nil {
 			d.ID = r.PathValue("id")
 			if d.Title == "" {
@@ -305,7 +307,7 @@ func (r *run) queue(l []queued) {
 // after is the job for the first waiting question.
 func (j job) after() job {
 	n := j.Next[0]
-	return job{Key: n.Key, By: n.By, System: n.System, Web: n.Web, Started: time.Now(), Next: j.Next[1:]}
+	return job{Key: n.Key, By: n.By, System: n.System, Web: n.Web, Think: n.Think, Started: time.Now(), Next: j.Next[1:]}
 }
 
 // advance saves the chat and starts on the next waiting question, if there is one. The caller holds c.mu.
@@ -601,7 +603,13 @@ func (c *Chats) answer(ctx context.Context, f string, d chatDoc, base []chatMsg,
 				if r.web != nil && len(r.web.Sources) > 0 {
 					ask = r.web.with(msgs)
 				}
-				if err := c.stream(ctx, e, request(e, system, ask, gentle), r, true); err != nil {
+				body := request(e, system, ask, gentle)
+				if r.job.Think && !gentle {
+					body["chat_template_kwargs"] = map[string]any{"enable_thinking": true}
+					body["presence_penalty"] = 0 // the setting the hard tasks were tested with
+					body["max_tokens"] = 16000 // endless thinking ends here and is asked again without
+				}
+				if err := c.stream(ctx, e, body, r, true); err != nil {
 					return err
 				}
 				r.set(func() { r.step("rate") })

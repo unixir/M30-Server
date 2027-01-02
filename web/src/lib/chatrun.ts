@@ -14,7 +14,7 @@ export type Live = { pct?: number; read?: number; words?: number; wrote?: number
 export type RunState = { content: string; think: string; steps: Step[]; live: Live; note: string; quiet: number; lost: boolean; log: string[]; web?: Web; next: { key: string; text: string; files?: number }[] }
 
 /** A question (msg) or "answer that again", not confirmed by the M30 yet. error: the M30 won't take it. */
-export type Out = { user: number; id: string; key: string; title: string; by: 'pc' | 'mini'; system: string; web: boolean; msg?: Msg; again?: boolean; error?: string }
+export type Out = { user: number; id: string; key: string; title: string; by: 'pc' | 'mini'; system: string; web: boolean; think?: boolean; msg?: Msg; again?: boolean; error?: string }
 
 // Not crypto.randomUUID(): browsers only offer it over HTTPS, and M30 is reached over plain HTTP.
 export const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
@@ -45,8 +45,8 @@ export async function flush() {
     const held = new Set<string>() // a chat's messages stay in order
     for (const o of box.filter((x) => !x.error)) {
       if (held.has(o.id) || !box.some((x) => x.key === o.key)) continue
-      const { key, title, by, system, web, msg, again } = o
-      const body = JSON.stringify({ key, title, by, system, web, msg, again })
+      const { key, title, by, system, web, think, msg, again } = o
+      const body = JSON.stringify({ key, title, by, system, web, think, msg, again })
       const stop = new AbortController()
       const late = setTimeout(() => stop.abort(), 20_000 + body.length / 20) // a dead connection on a phone can hang forever
       const res = await fetch(`/api/localai/chats/${o.id}/run`, { method: 'POST', credentials: 'same-origin', signal: stop.signal, headers: { 'Content-Type': 'application/json' }, body }).catch(() => null)
