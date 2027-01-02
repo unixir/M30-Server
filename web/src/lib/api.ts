@@ -3,7 +3,7 @@ import { claim, forget, keep, mark, release } from './pending'
 
 export type User = { id: number; name: string; admin: boolean; guest: boolean }
 export type Entry = { name: string; dir: boolean; size: number; mtime: number; path?: string }
-export type Photo = { id: number; path: string; taken: number; kind: 'image' | 'video' }
+export type Photo = { id: number; path: string; taken: number; kind: 'image' | 'video'; v?: string }
 export type Sub = { label: string; url: string; path: string; default?: boolean }
 export type Movie = {
   path: string; name: string; size: number; mtime: number; stream: string; subs: Sub[]

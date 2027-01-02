@@ -236,7 +236,7 @@ func (s *Service) collectionPhotos(w http.ResponseWriter, r *http.Request) {
 	if failed(w, s.DB.QueryRow(`SELECT name FROM collections WHERE id=?`, cid).Scan(&name)) {
 		return
 	}
-	rows, err := s.DB.Query(`SELECT p.id,p.taken,p.kind,p.user_id=?,u.name,CASE WHEN p.user_id=? THEN p.path ELSE '' END
+	rows, err := s.DB.Query(`SELECT p.id,p.taken,p.kind,p.user_id=?,u.name,CASE WHEN p.user_id=? THEN p.path ELSE '' END,substr(p.sha,1,8)
 		FROM photos p JOIN users u ON u.id=p.user_id WHERE p.id IN
 		(SELECT MIN(p.id) FROM collection_photos cp JOIN photos p ON p.user_id=cp.owner_id AND p.sha=cp.sha
 			WHERE cp.collection_id=? GROUP BY p.user_id, p.sha)
@@ -252,11 +252,12 @@ func (s *Service) collectionPhotos(w http.ResponseWriter, r *http.Request) {
 		Mine  bool   `json:"mine"`
 		By    string `json:"by"`
 		Path  string `json:"path,omitempty"` // only of my own
+		V     string `json:"v"`
 	}
 	out := []item{}
 	for rows.Next() {
 		var p item
-		if failed(w, rows.Scan(&p.ID, &p.Taken, &p.Kind, &p.Mine, &p.By, &p.Path)) {
+		if failed(w, rows.Scan(&p.ID, &p.Taken, &p.Kind, &p.Mine, &p.By, &p.Path, &p.V)) {
 			return
 		}
 		out = append(out, p)

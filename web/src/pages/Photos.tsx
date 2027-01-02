@@ -9,10 +9,10 @@ import { PhotoList } from '../components/gallery/PhotoList'
 import { Card, copy, cx, Empty, IconButton, Spinner, toast } from '../components/ui'
 import { api, uploadFiles, useApi } from '../lib/api'
 import { Photo } from '../components/gallery/Photo'
-import { fixedSource, plural, similarSource, timeline, vaultSource, type Point, type Source } from '../lib/gallery'
+import { fixedSource, own, plural, similarSource, timeline, vaultSource, type Point, type Source } from '../lib/gallery'
 
 const MapView = lazy(() => import('../components/gallery/MapView'))
-type Month = { year: number; month: number; count: number; cover: number; last: number }
+type Month = { year: number; month: number; count: number; cover: number; v: string; last: number }
 const TABS: Record<string, [title: string, empty: Source['empty']]> = {
   favorites: ['Favourites', ['No favourites yet', 'Tap the heart on a photo you love.']],
   recent: ['Recently added', ['Nothing here yet', '']],
@@ -91,7 +91,7 @@ function Months({ years, open }: { years: boolean; open: (m: Month) => void }) {
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
       {list.map((m) => (
         <button key={`${m.year}-${m.month}`} onClick={() => open(m)} className="group relative aspect-[4/3] cursor-pointer overflow-hidden rounded-3xl bg-white/5 text-left focus-visible:outline-2 focus-visible:outline-blue-400">
-          <Photo src={`/api/photos/${m.cover}/thumb?v=2`} alt="" lazy className="size-full object-cover transition duration-500 group-hover:scale-105" />
+          <Photo src={own({ id: m.cover, v: m.v }, 'thumb')} alt="" lazy className="size-full object-cover transition duration-500 group-hover:scale-105" />
           <span className="absolute inset-x-0 top-0 bg-gradient-to-b from-black/60 to-transparent p-4 pb-12">
             <span className="block text-2xl font-bold">{years ? m.year : new Date(m.year, m.month - 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</span>
             <span className="text-sm text-zinc-200">{plural(m.count)}</span>

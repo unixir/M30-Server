@@ -1,5 +1,5 @@
 // Run it with: node src/lib/layout.check.ts
-import { arrange, even, moveDivider, PLANS, visible } from './layout.ts'
+import { arrange, box, even, moveDivider, PLANS, visible } from './layout.ts'
 
 const ok = (is: boolean, what: string) => { if (!is) throw new Error(what) }
 for (const [n, plans] of Object.entries(PLANS)) for (const p of plans) for (const [W, H] of [[1080, 1080], [1920, 1080], [1081, 1919]]) for (const gap of [0, 7, 54]) {
@@ -20,3 +20,12 @@ for (const c of [{ fx: 0.5, fy: 0.5, z: 1 }, { fx: -3, fy: 9, z: 0.1 }, { fx: 1,
   ok(Math.abs(v.w / v.h - 540 / 300) < e, 'never stretched')
 }
 console.log('layout: all right')
+
+// A turned photo still fills its cell: every corner of the cell, turned back, is on the photo.
+for (const a of [0, 0.3, Math.PI / 2, -0.7, 2.5]) for (const c of [{ fx: 0.5, fy: 0.5, z: 1 }, { fx: 0, fy: 1, z: 1 }, { fx: 1, fy: 0, z: 2 }]) {
+  const cell = { x: 0, y: 0, w: 300, h: 500 }, b = box(cell, a), v = visible(4000, 3000, b, c)
+  for (const x of [-150, 150]) for (const y of [-250, 250]) {
+    const px = v.x + v.w / 2 + (x * Math.cos(a) + y * Math.sin(a)) / v.scale, py = v.y + v.h / 2 + (y * Math.cos(a) - x * Math.sin(a)) / v.scale
+    if (px < -0.01 || py < -0.01 || px > 4000.01 || py > 3000.01) throw new Error(`a gap at ${a}: ${px}, ${py}`)
+  }
+}

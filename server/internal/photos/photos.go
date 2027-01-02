@@ -58,6 +58,7 @@ type Service struct {
 	started, emptied time.Time
 	tileSource       string
 	tileSlots        chan struct{}
+	grids            grids
 }
 
 func New(db *sql.DB, data string) *Service {
@@ -83,6 +84,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	s.hiddenRoutes(mux, req)
 	s.sharingRoutes(mux, req)
 	s.placeRoutes(mux, req)
+	s.gridRoutes(mux, req)
 }
 
 // Trigger asks the indexer to rescan soon (coalesces bursts, e.g. a phone syncing 500 photos).
@@ -341,7 +343,8 @@ func (s *Service) view(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ext := strings.ToLower(filepath.Ext(file))
-	if kind == "image" && (needsPreview[ext] || canShrink[ext] && strings.HasSuffix(r.URL.Path, "/small")) {
+	small := strings.HasSuffix(r.URL.Path, "/small") // of a video: one picture, for arranging a grid
+	if kind == "image" && needsPreview[ext] || small && (canShrink[ext] || kind == "video") {
 		out := s.cachePath(id, "view")
 		if err := s.render(file, out, kind, 2048); err != nil {
 			httpx.Error(w, 500, "preview failed")

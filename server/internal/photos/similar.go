@@ -174,7 +174,7 @@ func (s *Service) similarPhotos(w http.ResponseWriter, r *http.Request) {
 	if failed(w, s.DB.QueryRow(`SELECT COUNT(*) FROM photos WHERE user_id=? AND kind='image' AND print IS NULL`, uid).Scan(&waiting)) {
 		return
 	}
-	rows, err := s.DB.Query(`SELECT MIN(id),path,taken,kind,SUM(size),print,
+	rows, err := s.DB.Query(`SELECT MIN(id),path,taken,kind,substr(sha,1,8),SUM(size),print,
 		EXISTS(SELECT 1 FROM photo_favorites f WHERE f.user_id=p.user_id AND f.sha=p.sha)
 		FROM photos p WHERE user_id=? AND length(print)=? GROUP BY sha ORDER BY taken`, uid, printLen)
 	if failed(w, err) {
@@ -185,7 +185,7 @@ func (s *Service) similarPhotos(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var c candidate
 		var b []byte
-		if failed(w, rows.Scan(&c.ID, &c.Path, &c.Taken, &c.Kind, &c.Size, &b, &c.Fav)) {
+		if failed(w, rows.Scan(&c.ID, &c.Path, &c.Taken, &c.Kind, &c.V, &c.Size, &b, &c.Fav)) {
 			return
 		}
 		c.print = readPrint(b)

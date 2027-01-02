@@ -137,7 +137,7 @@ func (s *Service) readPlaces(pause time.Duration) {
 
 func (s *Service) photoMap(w http.ResponseWriter, r *http.Request) {
 	uid := auth.FromContext(r.Context()).ID
-	rows, err := s.DB.Query(`SELECT id,lat,lon,taken,kind FROM photos WHERE user_id=? AND lat IS NOT NULL AND lon IS NOT NULL
+	rows, err := s.DB.Query(`SELECT id,lat,lon,taken,kind,substr(sha,1,8) FROM photos WHERE user_id=? AND lat IS NOT NULL AND lon IS NOT NULL
 		AND id IN (SELECT MIN(id) FROM photos WHERE user_id=? GROUP BY sha) ORDER BY taken DESC`, uid, uid)
 	if failed(w, err) {
 		return
@@ -149,11 +149,12 @@ func (s *Service) photoMap(w http.ResponseWriter, r *http.Request) {
 		Lon   float64 `json:"lon"`
 		Taken int64   `json:"taken"`
 		Kind  string  `json:"kind"`
+		V     string  `json:"v"`
 	}
 	out := []point{}
 	for rows.Next() {
 		var p point
-		if failed(w, rows.Scan(&p.ID, &p.Lat, &p.Lon, &p.Taken, &p.Kind)) {
+		if failed(w, rows.Scan(&p.ID, &p.Lat, &p.Lon, &p.Taken, &p.Kind, &p.V)) {
 			return
 		}
 		out = append(out, p)

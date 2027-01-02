@@ -18,6 +18,7 @@ type Photo struct {
 	Taken int64  `json:"taken"`
 	Kind  string `json:"kind"`
 	Fav   bool   `json:"fav"`
+	V     string `json:"v"` // the start of its sha: another picture, another address (ids are used again)
 }
 
 // tabFilter returns the condition for a tab of the timeline.
@@ -81,7 +82,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 	if q.Get("tab") == "recent" {
 		total = min(total, recentPhotos)
 	}
-	rows, err := s.DB.Query(`SELECT id,path,taken,kind,EXISTS(SELECT 1 FROM photo_favorites f WHERE f.user_id=p.user_id AND f.sha=p.sha) `+
+	rows, err := s.DB.Query(`SELECT id,path,taken,kind,substr(sha,1,8),EXISTS(SELECT 1 FROM photo_favorites f WHERE f.user_id=p.user_id AND f.sha=p.sha) `+
 		where+` AND (taken<? OR (taken=? AND id<?)) ORDER BY `+order+` LIMIT ?`, append(args, before, before, beforeID, limit)...)
 	if failed(w, err) {
 		return
@@ -90,7 +91,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 	out := []Photo{}
 	for rows.Next() {
 		var p Photo
-		if failed(w, rows.Scan(&p.ID, &p.Path, &p.Taken, &p.Kind, &p.Fav)) {
+		if failed(w, rows.Scan(&p.ID, &p.Path, &p.Taken, &p.Kind, &p.V, &p.Fav)) {
 			return
 		}
 		out = append(out, p)
@@ -128,27 +129,29 @@ func (s *Service) favorite(w http.ResponseWriter, r *http.Request) {
 // months lists the months that have photos, newest first, each with its newest photo.
 func (s *Service) months(w http.ResponseWriter, r *http.Request) {
 	uid := auth.FromContext(r.Context()).ID
-	rows, err := s.DB.Query(`SELECT MIN(id),taken FROM photos WHERE user_id=? GROUP BY sha ORDER BY taken DESC`, uid)
+	rows, err := s.DB.Query(`SELECT MIN(id),taken,substr(sha,1,8) FROM photos WHERE user_id=? GROUP BY sha ORDER BY taken DESC`, uid)
 	if failed(w, err) {
 		return
 	}
 	defer rows.Close()
 	type month struct {
-		Year  int   `json:"year"`
-		Month int   `json:"month"`
-		Count int   `json:"count"`
-		Cover int64 `json:"cover"`
-		Last  int64 `json:"last"` // when the newest one was taken
+		Year  int    `json:"year"`
+		Month int    `json:"month"`
+		Count int    `json:"count"`
+		Cover int64  `json:"cover"`
+		V     string `json:"v"`    // of the cover
+		Last  int64  `json:"last"` // when the newest one was taken
 	}
 	out := []month{}
 	for rows.Next() {
 		var id, taken int64
-		if failed(w, rows.Scan(&id, &taken)) {
+		var v string
+		if failed(w, rows.Scan(&id, &taken, &v)) {
 			return
 		}
 		t := time.Unix(taken, 0)
 		if n := len(out); n == 0 || out[n-1].Year != t.Year() || out[n-1].Month != int(t.Month()) {
-			out = append(out, month{t.Year(), int(t.Month()), 0, id, taken})
+			out = append(out, month{t.Year(), int(t.Month()), 0, id, v, taken})
 		}
 		out[len(out)-1].Count++
 	}

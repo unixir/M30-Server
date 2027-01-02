@@ -1,7 +1,7 @@
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { useEffect, useRef, useState } from 'react'
-import type { Point } from '../../lib/gallery'
+import { own, type Point } from '../../lib/gallery'
 import { photo } from '../../lib/photocache'
 
 const CELL = 60 // photos closer than this on the screen share one picture
@@ -33,7 +33,7 @@ export default function MapView({ points, onOpen, mini }: { points: Point[]; onO
         const el = document.createElement('div')
         el.className = 'relative size-full rounded-lg border-2 border-white bg-zinc-700 shadow-lg'
         const img = el.appendChild(document.createElement('img'))
-        void photo(`/api/photos/${list[0].id}/thumb?v=2`).then((u) => { img.onload = () => URL.revokeObjectURL(u); img.src = u })
+        void photo(own(list[0], 'thumb')).then((u) => { img.onload = () => URL.revokeObjectURL(u); img.src = u })
         img.alt = ''
         img.className = 'size-full rounded-md object-cover'
         if (list.length > 1) {

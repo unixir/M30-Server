@@ -69,3 +69,9 @@ export function visible(iw: number, ih: number, cell: Rect, c: Crop) {
   const fx = keep(c.fx, w / iw / 2), fy = keep(c.fy, h / ih / 2)
   return { x: fx * iw - w / 2, y: fy * ih - h / 2, w, h, scale, crop: { fx, fy, z } }
 }
+
+/** The upright box around a cell for a photo turned by a (radians). A photo that fills the box fills the cell. */
+export function box(r: Rect, a: number): Rect {
+  const c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a))
+  return { ...r, w: r.w * c + r.h * s, h: r.w * s + r.h * c }
+}

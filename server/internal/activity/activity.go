@@ -12,13 +12,18 @@ import (
 type task struct {
 	id, label, done, to string
 	admin               bool
-	busy                func() bool
+	busy                func(uid int64) bool
 }
 
 type Registry struct{ tasks []task }
 
 // Add registers a task. done is the notification text, to the page it opens. Admin-only tasks are hidden from members.
 func (r *Registry) Add(id, label, done, to string, admin bool, busy func() bool) {
+	r.AddOwn(id, label, done, to, admin, func(int64) bool { return busy() })
+}
+
+// AddOwn is Add for a task that each user has of their own.
+func (r *Registry) AddOwn(id, label, done, to string, admin bool, busy func(uid int64) bool) {
 	r.tasks = append(r.tasks, task{id, label, done, to, admin, busy})
 }
 
@@ -39,7 +44,7 @@ func (r *Registry) Routes(mux *http.ServeMux, req func(http.Handler) http.Handle
 				if t.admin && !u.Admin {
 					continue
 				}
-				out = append(out, view{t.id, t.label, t.done, t.to, t.busy()})
+				out = append(out, view{t.id, t.label, t.done, t.to, t.busy(u.ID)})
 			}
 		}
 		httpx.JSON(w, http.StatusOK, out)

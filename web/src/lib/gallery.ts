@@ -2,7 +2,7 @@ import { api, fileUrl, type Photo } from './api'
 import { forget } from './photocache'
 
 /** One picture or video, wherever it comes from. Of somebody else's photo there is no path. */
-export type Item = Pick<Photo, 'id' | 'taken' | 'kind'> & { path?: string; fav?: boolean; mine?: boolean; by?: string; days?: number; size?: number; group?: number }
+export type Item = Pick<Photo, 'id' | 'taken' | 'kind' | 'v'> & { path?: string; fav?: boolean; mine?: boolean; by?: string; days?: number; size?: number; group?: number }
 export type Album = { id: number; name: string; count: number; cover: number; owner: string; with: number; role: 'owner' | 'add' | 'view'; place: boolean }
 export type Point = Item & { lat: number; lon: number }
 export type Person = { id: number; name: string; role: '' | 'view' | 'add' }
@@ -21,9 +21,9 @@ export type Source = {
 
 const PAGE = 200
 const OWN: Can[] = ['fav', 'add', 'hide', 'delete', 'info']
-// v=2: pictures loaded before December 2026 were kept by browsers for 30 days; these are asked for again each time.
+// v: the picture's mark; without one (v=2) it is asked for again each time.
 // The server makes a HEIC photo 2048 px in any case: one address, so it isn't loaded twice.
-const own = (p: Item, size: Size) => `/api/photos/${p.id}/${size === 'small' && /\.hei[cf]$/i.test(p.path ?? '') ? 'view' : size}?v=2`
+export const own = (p: Pick<Item, 'id' | 'v' | 'path'>, size: Size) => `/api/photos/${p.id}/${size === 'small' && /\.hei[cf]$/i.test(p.path ?? '') ? 'view' : size}?v=${p.v ?? 2}`
 
 export const timeline = (tab: string, empty: Source['empty'], until?: number): Source => ({
   key: `tab:${tab}:${until ?? ''}`, can: OWN, pic: own, empty,

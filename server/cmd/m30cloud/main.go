@@ -162,6 +162,7 @@ func main() {
 	act.Add("code", "Code agent", "Code: the agent finished", "/code", true, cs.AgentBusy)
 	act.Add("chat", "UniSense-1", "UniSense-1 finished its answer", "/ai", true, chats.Busy)
 	act.Add("torrents", "Downloads", "A download finished", "/torrents", false, tm.Busy)
+	act.AddOwn("grid", "Video grid", "Your video grid is finished", "/photos", false, ph.GridBusy)
 	act.Routes(mux, au.Require)
 	usage.Open(filepath.Join(data, "usage.json")) // AI tokens per day and model, shown in Settings
 	usage.Routes(mux, au.Require, jhDir)
