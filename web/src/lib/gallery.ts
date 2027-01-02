@@ -8,11 +8,13 @@ export type Point = Item & { lat: number; lon: number }
 export type Person = { id: number; name: string; role: '' | 'view' | 'add' }
 type Can = 'fav' | 'add' | 'hide' | 'delete' | 'restore' | 'unhide' | 'purge' | 'remove' | 'cover' | 'info'
 
+/** thumb: 400 px; small: 2048 px, for looking; view: the original, for zooming in. */
+type Size = 'thumb' | 'small' | 'view'
 /** Where a grid of photos comes from, and what can be done with them there. */
 export type Source = {
   key: string
   load: (last?: Item) => Promise<{ items: Item[]; total: number; more: boolean }>
-  pic: (p: Item, size: 'thumb' | 'view') => string
+  pic: (p: Item, size: Size) => string
   can: Can[]
   empty: [title: string, text: string]
 }
@@ -20,7 +22,8 @@ export type Source = {
 const PAGE = 200
 const OWN: Can[] = ['fav', 'add', 'hide', 'delete', 'info']
 // v=2: pictures loaded before December 2026 were kept by browsers for 30 days; these are asked for again each time.
-const own = (p: Item, size: string) => `/api/photos/${p.id}/${size}?v=2`
+// The server makes a HEIC photo 2048 px in any case: one address, so it isn't loaded twice.
+const own = (p: Item, size: Size) => `/api/photos/${p.id}/${size === 'small' && /\.hei[cf]$/i.test(p.path ?? '') ? 'view' : size}?v=2`
 
 export const timeline = (tab: string, empty: Source['empty'], until?: number): Source => ({
   key: `tab:${tab}:${until ?? ''}`, can: OWN, pic: own, empty,
@@ -31,7 +34,7 @@ export const timeline = (tab: string, empty: Source['empty'], until?: number): S
   },
 })
 
-export const albumPic = (cid: number, pid: number, size: string) => `/api/collections/${cid}/photos/${pid}/${size}`
+export const albumPic = (cid: number, pid: number, size: Size) => `/api/collections/${cid}/photos/${pid}/${size === 'small' ? 'view' : size}`
 
 export const albumSource = (a: Album): Source => ({
   key: `album:${a.id}`, pic: (p, size) => (p.mine ? own(p, size) : albumPic(a.id, p.id, size)),
@@ -44,7 +47,7 @@ export const albumSource = (a: Album): Source => ({
 })
 
 export const vaultSource = (box: 'hidden' | 'deleted'): Source => ({
-  key: box, pic: (p, size) => `/api/photos/${box}/${p.id}/${size}`,
+  key: box, pic: (p, size) => `/api/photos/${box}/${p.id}/${size === 'small' ? 'view' : size}`,
   can: box === 'hidden' ? ['unhide'] : ['restore', 'purge'],
   empty: box === 'hidden' ? ['Nothing hidden', 'Select photos in the library and tap “Hide”.'] : ['Nothing deleted', 'Deleted photos stay here for 30 days.'],
   load: async () => {

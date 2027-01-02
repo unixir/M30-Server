@@ -3,6 +3,8 @@ package photos
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -38,5 +40,25 @@ func TestKept(t *testing.T) {
 	gone(b, c, x)
 	if code, _ := g.do("ann", "POST", "/api/photos/kept", "no"); code != 400 {
 		t.Fatal(code)
+	}
+}
+
+// /small is the made copy, /view the original; what can move or can't be made smaller stays as it is.
+func TestSmall(t *testing.T) {
+	g := newGallery(t)
+	a, m := g.put("ann", "a.jpg", "the original"), g.put("ann", "m.gif", "it moves")
+	_ = os.MkdirAll(filepath.Dir(g.cachePath(a, "view")), 0o755)
+	_ = os.WriteFile(g.cachePath(a, "view"), []byte("small copy"), 0o644)
+	for url, want := range map[string]string{
+		fmt.Sprintf("/api/photos/%d/small?v=2", a): "small copy",
+		fmt.Sprintf("/api/photos/%d/view?v=2", a):  "the original",
+		fmt.Sprintf("/api/photos/%d/small?v=2", m): "it moves",
+	} {
+		if got := g.ok("ann", "GET", url, ""); got != want {
+			t.Errorf("%s: %q, want %q", url, got, want)
+		}
+	}
+	if code, _ := g.do("bob", "GET", fmt.Sprintf("/api/photos/%d/small", a), ""); code != 404 {
+		t.Error("bob sees ann's photo", code)
 	}
 }

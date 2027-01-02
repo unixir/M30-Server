@@ -31,6 +31,7 @@ var (
 	videoExt = map[string]bool{".mp4": true, ".mov": true, ".m4v": true, ".3gp": true, ".mkv": true, ".webm": true}
 	// Browsers can't show these, so the viewer gets a converted JPEG preview instead of the original.
 	needsPreview = map[string]bool{".heic": true, ".heif": true}
+	canShrink    = map[string]bool{".jpg": true, ".jpeg": true, ".png": true} // not GIF and WebP: they can move
 )
 
 func Kind(name string) string {
@@ -71,6 +72,7 @@ func (s *Service) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler
 	mux.Handle("GET /api/photos/similar", req(http.HandlerFunc(s.similarPhotos)))
 	mux.Handle("POST /api/photos/kept", req(http.HandlerFunc(s.kept)))
 	mux.Handle("GET /api/photos/{id}/thumb", req(http.HandlerFunc(s.thumb)))
+	mux.Handle("GET /api/photos/{id}/small", req(http.HandlerFunc(s.view)))
 	mux.Handle("GET /api/photos/{id}/view", req(http.HandlerFunc(s.view)))
 	mux.Handle("POST /api/photos/rescan", req(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.Trigger()
@@ -332,12 +334,14 @@ func (s *Service) thumb(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, out)
 }
 
+// view serves the original, or at most 2048 px where browsers can't show it or where that is enough (/small).
 func (s *Service) view(w http.ResponseWriter, r *http.Request) {
 	id, file, kind, ok := s.lookup(w, r)
 	if !ok {
 		return
 	}
-	if kind == "image" && needsPreview[strings.ToLower(filepath.Ext(file))] {
+	ext := strings.ToLower(filepath.Ext(file))
+	if kind == "image" && (needsPreview[ext] || canShrink[ext] && strings.HasSuffix(r.URL.Path, "/small")) {
 		out := s.cachePath(id, "view")
 		if err := s.render(file, out, kind, 2048); err != nil {
 			httpx.Error(w, 500, "preview failed")
@@ -368,7 +372,7 @@ func (s *Service) render(src, out, kind string, size int) error {
 	defer os.Remove(tmp)
 	var err error
 	if kind == "image" {
-		err = exec.Command("vipsthumbnail", src, "--size", fmt.Sprintf("%dx%d", size, size), "-o", tmp+"[Q=82,strip]").Run()
+		err = exec.Command("vipsthumbnail", src, "--size", fmt.Sprintf("%dx%d>", size, size), "--export-profile", "srgb", "-o", tmp+"[Q=82,strip]").Run()
 	} else {
 		scale := fmt.Sprintf("scale='min(%d,iw)':-2", size)
 		err = exec.Command("ffmpeg", "-y", "-v", "error", "-ss", "1", "-i", src, "-frames:v", "1", "-vf", scale, tmp).Run()

@@ -6,7 +6,7 @@ import { api } from './api'
 type Ring = 'thumb' | 'view'
 type Kept = { url: string; tag: string; blob: Blob } // tag = id:mark:bytes, the mark changes with the picture
 const MAX = { thumb: 150e6, view: 600e6 }
-const OWN = /^\/api\/photos\/(\d+)\/(thumb|view)\?/ // not the shared, hidden and deleted ones
+const OWN = /^\/api\/photos\/(\d+)\/(thumb|small|view)\?/ // not the shared, hidden and deleted ones
 const CHECKED = 'm30-photos-checked'
 
 let db: Promise<IDBDatabase> | undefined
@@ -71,7 +71,7 @@ export async function photo(url: string): Promise<string> {
   if (!m) return url
   void check()
   let p = loading.get(url)
-  if (!p) loading.set(url, p = load(url, m[1], m[2] as Ring).finally(() => loading.delete(url)))
+  if (!p) loading.set(url, p = load(url, m[1], m[2] === 'thumb' ? 'thumb' : 'view').finally(() => loading.delete(url)))
   return p.then((b) => URL.createObjectURL(b), () => url)
 }
 

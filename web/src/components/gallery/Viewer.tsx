@@ -34,16 +34,18 @@ function Open({ items, index, setIndex, source, act, paused }: Parameters<typeof
   const close = useCallback(() => setIndex(undefined), [setIndex])
   const step = useCallback((d: number) => setIndex(Math.max(0, Math.min(items.length - 1, index + d))), [index, items.length, setIndex])
 
+  const [zoomed, setZoomed] = useState<number>() // this photo was enlarged: now the original is worth its megabytes
   const place = (smooth = false) => {
     const el = pic.current, { x, y, s } = g.current
     if (!el) return
     el.style.transition = smooth && !calm ? 'transform .2s ease-out' : ''
     el.style.transform = `translate(${x}px, ${y}px) scale(${s})`
+    if (s > 1.1) setZoomed(p.id)
   }
   const reset = (smooth = false) => { Object.assign(g.current, { s: 1, x: 0, y: 0 }); place(smooth) }
   useEffect(() => { reset(); stage.current?.focus() }, [p.id]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { // the neighbours, so that a swipe shows them at once
-    for (const n of [items[index + 1], items[index - 1]]) if (n?.kind === 'image') void photo(source.pic(n, 'view')).then((u) => { const i = new Image(); i.onload = i.onerror = () => URL.revokeObjectURL(u); i.src = u })
+    for (const n of [items[index + 1], items[index - 1]]) if (n?.kind === 'image') void photo(source.pic(n, 'small')).then((u) => { const i = new Image(); i.onload = i.onerror = () => URL.revokeObjectURL(u); i.src = u })
   }, [index, items, source])
   useEffect(() => {
     const old = document.body.style.overflow
@@ -143,7 +145,7 @@ function Open({ items, index, setIndex, source, act, paused }: Parameters<typeof
           <div ref={pic} className="flex size-full items-center justify-center will-change-transform">
             {p.kind === 'video'
               ? <video key={p.id} src={source.pic(p, 'view')} poster={source.pic(p, 'thumb')} controls autoPlay playsInline className="max-h-full max-w-full" />
-              : <Picture key={p.id} small={source.pic(p, 'thumb')} full={source.pic(p, 'view')} alt={`Photo of ${d.toLocaleDateString(undefined, { dateStyle: 'long' })}`} />}
+              : <Picture key={p.id} thumb={source.pic(p, 'thumb')} small={source.pic(p, 'small')} full={zoomed === p.id && source.pic(p, 'view') !== source.pic(p, 'small') ? source.pic(p, 'view') : undefined} alt={`Photo of ${d.toLocaleDateString(undefined, { dateStyle: 'long' })}`} />}
           </div>
         </motion.div>
         {index > 0 && <IconButton label="Previous" onClick={() => step(-1)} className="absolute left-3 top-1/2 z-10 hidden size-11 bg-black/40 md:inline-flex"><ChevronLeft className="size-6" /></IconButton>}
@@ -183,13 +185,16 @@ function Open({ items, index, setIndex, source, act, paused }: Parameters<typeof
 }
 
 /** Shows the small picture until the large one is there. */
-function Picture({ small, full, alt }: { small: string; full: string; alt: string }) {
+function Picture({ thumb, small, full, alt }: { thumb: string; small: string; full?: string; alt: string }) {
   const [state, set] = useState<'wait' | 'ok' | 'err'>('wait')
+  const [big, setBig] = useState(false) // it was made smaller: fill the screen as the original would, and there is more to load
+  const [sharp, setSharp] = useState(false)
   return (
     <div className="relative flex size-full items-center justify-center">
-      {state !== 'ok' && <Photo src={small} alt="" draggable={false} className="absolute size-full object-contain blur-[2px]" />}
+      {state !== 'ok' && <Photo src={thumb} alt="" draggable={false} className="absolute size-full object-contain blur-[2px]" />}
       {state === 'err' && <span className="absolute rounded-full bg-black/70 px-4 py-2 text-sm">This photo can't be loaded right now</span>}
-      <Photo src={full} alt={alt} draggable={false} onLoad={() => set('ok')} onError={() => set('err')} className={cx('relative max-h-full max-w-full object-contain', state !== 'ok' && 'opacity-0')} />
+      <Photo src={small} alt={alt} draggable={false} onLoad={(e) => { set('ok'); setBig(Math.max(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight) >= 2048) }} onError={() => set('err')} className={cx('relative object-contain', big ? 'size-full' : 'max-h-full max-w-full', state !== 'ok' && 'opacity-0')} />
+      {big && full && <Photo src={full} alt="" draggable={false} onLoad={() => setSharp(true)} className={cx('absolute size-full object-contain', !sharp && 'opacity-0')} />}
     </div>
   )
 }
