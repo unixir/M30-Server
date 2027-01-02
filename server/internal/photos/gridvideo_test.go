@@ -31,6 +31,15 @@ func whiteJPEG(w, h int) []byte {
 	return b.Bytes()
 }
 
+// glass is a see-through PNG with one white spot.
+func glass(w, h int, spot image.Rectangle) []byte {
+	m := image.NewNRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(m, spot, image.White, image.Point{}, draw.Src)
+	var b bytes.Buffer
+	_ = png.Encode(&b, m)
+	return b.Bytes()
+}
+
 func (g *gallery) grid(user string, p gridPlan, back []byte) (int, string) {
 	var b bytes.Buffer
 	m := multipart.NewWriter(&b)
@@ -38,6 +47,16 @@ func (g *gallery) grid(user string, p gridPlan, back []byte) (int, string) {
 	_ = m.WriteField("plan", string(j))
 	f, _ := m.CreateFormFile("back", "back.jpg")
 	_, _ = f.Write(back)
+	if p.front != nil {
+		f, _ = m.CreateFormFile("front", "front.png")
+		_, _ = f.Write(p.front)
+	}
+	for i, c := range p.Cells {
+		if c.mask != nil {
+			f, _ = m.CreateFormFile(fmt.Sprintf("mask%d", i), "mask.png")
+			_, _ = f.Write(c.mask)
+		}
+	}
 	m.Close()
 	r := httptest.NewRequest("POST", "/api/photos/gridvideo", &b)
 	r.Header.Set("Content-Type", m.FormDataContentType())
@@ -76,7 +95,9 @@ func TestGridRefuses(t *testing.T) {
 		"sound of nobody":    {"ann", with(func(p *gridPlan) { p.Sound = 1 }), whiteJPEG(400, 200), 422},
 		"outside":            {"ann", with(func(p *gridPlan) { p.Cells[0].X = 300 }), whiteJPEG(400, 200), 422},
 		"nothing of it":      {"ann", with(func(p *gridPlan) { p.Cells[0].SW = 0 }), whiteJPEG(400, 200), 422},
-		"softer than soft":   {"ann", with(func(p *gridPlan) { p.Cells[0].Soft = 2 }), whiteJPEG(400, 200), 422},
+		"broken shape":       {"ann", with(func(p *gridPlan) { p.Cells[0].mask = []byte("x") }), whiteJPEG(400, 200), 422},
+		"huge shape":         {"ann", with(func(p *gridPlan) { p.Cells[0].mask = glass(2000, 1, image.Rectangle{}) }), whiteJPEG(400, 200), 422},
+		"wrong text":         {"ann", with(func(p *gridPlan) { p.front = glass(300, 200, image.Rectangle{}) }), whiteJPEG(400, 200), 422},
 		"more than there is": {"ann", with(func(p *gridPlan) { p.Cells[0].SX = 0.5 }), whiteJPEG(400, 200), 422},
 	} {
 		if code, body := g.grid(c.user, c.p, c.back); code != c.want {
@@ -169,11 +190,12 @@ func TestGridVideo(t *testing.T) {
 			t.Errorf("at %d: %s, want %v", x, fmt.Sprint(r>>8, g>>8, b>>8), want)
 		}
 	}
-	// The blue one alone, a quarter turn clockwise (its green right half goes to the bottom) with soft edges.
+	// The blue one alone, a quarter turn clockwise (its green right half goes to the bottom), only seen in a
+	// shape (half the size, to be enlarged), and something white over everything.
 	m = full(b, 0, 200)
-	m.Angle, m.Soft = math.Pi/2, 0.5
+	m.Angle, m.mask = math.Pi/2, glass(100, 100, image.Rect(25, 10, 75, 90))
 	time.Sleep(time.Second) // the name has the time in it
-	if code, body := g.grid("ann", gridPlan{W: 400, H: 200, Sound: -1, Cells: []gridCell{m}}, whiteJPEG(400, 200)); code != 202 {
+	if code, body := g.grid("ann", gridPlan{W: 400, H: 200, Sound: -1, Cells: []gridCell{m}, front: glass(400, 200, image.Rect(60, 60, 80, 80))}, whiteJPEG(400, 200)); code != 202 {
 		t.Fatal(code, body)
 	}
 	if j = g.wait(); j.Error != "" {
@@ -182,11 +204,11 @@ func TestGridVideo(t *testing.T) {
 	if img, err = png.Decode(bytes.NewReader(ff("-ss", "1", "-i", g.file("ann", j.File), "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"))); err != nil {
 		t.Fatal(err)
 	}
-	for at, want := range map[image.Point][3]int{{100, 70}: {0, 0, 255}, {100, 130}: {0, 255, 0}, {100, 1}: {255, 255, 255}, {300, 100}: {255, 255, 255}, {25, 70}: {128, 128, 255}} {
+	for at, want := range map[image.Point][3]int{{100, 70}: {0, 0, 255}, {100, 130}: {0, 255, 0}, {100, 1}: {255, 255, 255}, {300, 100}: {255, 255, 255}, {25, 70}: {255, 255, 255}, {70, 70}: {255, 255, 255}} {
 		r, g, b, _ := img.At(at.X, at.Y).RGBA()
 		for i, v := range []uint32{r, g, b} {
 			if d := int(v>>8) - want[i]; d < -40 || d > 40 {
-				t.Errorf("turned and soft, at %v: %d %d %d, want %v", at, r>>8, g>>8, b>>8, want)
+				t.Errorf("turned and in a shape, at %v: %d %d %d, want %v", at, r>>8, g>>8, b>>8, want)
 				break
 			}
 		}

@@ -1,9 +1,11 @@
-import { ArrowLeftRight, Check, Download, FlipHorizontal2, FlipVertical2, Images, Play, Plus, RefreshCcw, RotateCw, Save, Trash2, VolumeX } from 'lucide-react'
+import { ArrowLeftRight, Bold, Check, Copy, Download, FlipHorizontal2, FlipVertical2, Images, Play, Plus, RefreshCcw, RotateCw, Save, Trash2, Type, VolumeX } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { api, bytes, fileUrl, uploadFiles, useApi } from '../../lib/api'
+import { FONT_TYPES, useFonts } from '../../lib/fonts'
 import { plural, timeline, type Item } from '../../lib/gallery'
 import { arrange, box, even, MAX_PHOTOS, MAX_ZOOM, moveDivider, PLANS, visible, type Crop, type Divider, type Weights } from '../../lib/layout'
+import { MASKS, stencil, trace, type Edge } from '../../lib/masks'
 import { photo } from '../../lib/photocache'
 import { Button, cx, Modal, Progress, Spinner, toast } from '../ui'
 import { Photo } from './Photo'
@@ -19,24 +21,53 @@ const MADE = timeline('layouts', ['No grids yet', 'The ones you save show up her
 const COLOURS = [['#ffffff', 'White'], ['#000000', 'Black'], ['#8e8e93', 'Grey'], ['#f3e9dc', 'Cream'], ['#f9c6d0', 'Pink'], ['#e5484d', 'Red'], ['#f5b83d', 'Yellow'], ['#3f9d63', 'Green'], ['#2f6fed', 'Blue']]
 
 type Shape = { ratio: string; size: number }
-type Cell = Crop & { item: Item; mx: 1 | -1; my: 1 | -1; turn: number; tilt: number; soft: number } // quarter turns, degrees, how far the edges fade (0 to 1)
-const cellOf = (item: Item): Cell => ({ item, fx: 0.5, fy: 0.5, z: 1, mx: 1, my: 1, turn: 0, tilt: 0, soft: 0 })
+type Cell = Crop & Edge & { item: Item; mx: 1 | -1; my: 1 | -1; turn: number; tilt: number } // quarter turns, degrees
+const cellOf = (item: Item): Cell => ({ item, fx: 0.5, fy: 0.5, z: 1, mx: 1, my: 1, turn: 0, tilt: 0, mask: 'none', soft: 0, size: 1 })
+const shaped = (e: Edge) => e.mask !== 'none' || e.soft > 0 || e.size < 1
 const angle = (c: Cell) => ((c.turn * 90 + c.tilt) * Math.PI) / 180
 
-/** Fades the edges of what is drawn on g, w by h from its middle. The server does the same for videos (gridvideo.go). */
-function fade(g: CanvasRenderingContext2D, w: number, h: number, soft: number) {
-  const edge = (soft * Math.min(w, h)) / 2
-  g.globalCompositeOperation = 'destination-in'
-  for (const [x, y, side] of [[w / 2, 0, w], [0, h / 2, h]]) {
-    const l = g.createLinearGradient(-x, -y, x, y)
-    for (let i = 0; i <= 8; i++) {
-      const t = i / 8, at = (t * edge) / side, colour = `rgba(0,0,0,${t * t * (3 - 2 * t)})`
-      l.addColorStop(at, colour)
-      l.addColorStop(1 - at, colour)
-    }
-    g.fillStyle = l
-    g.fillRect(-w / 2, -h / 2, w, h)
-  }
+type Words = { id: number; text: string; font: string; size: number; colour: string; x: number; y: number; tilt: number; bold: boolean; style: string } // size: part of the shorter side; x, y: its middle, 0 to 1
+const STYLES = [['plain', 'Plain'], ['shadow', 'Shadow'], ['outline', 'Outline'], ['box', 'Box']]
+const between = (a: number, n: number, b: number) => Math.min(b, Math.max(a, n))
+
+/** Sets the font and measures the text; side is the shorter one of the picture. */
+function measure(g: CanvasRenderingContext2D, t: Words, side: number) {
+  const px = t.size * side, lines = t.text.split('\n')
+  g.font = `${t.bold ? 700 : 400} ${px}px "${t.font}", sans-serif`
+  return { px, lines, w: Math.max(...lines.map((l) => g.measureText(l).width)), h: lines.length * px * 1.2 }
+}
+
+function write(g: CanvasRenderingContext2D, t: Words, W: number, H: number) {
+  g.save()
+  g.translate(t.x * W, t.y * H)
+  g.rotate((t.tilt * Math.PI) / 180)
+  const { px, lines, w, h } = measure(g, t, Math.min(W, H)), [red, green, blue] = [1, 3, 5].map((i) => parseInt(t.colour.slice(i, i + 2), 16))
+  const other = red * 0.3 + green * 0.59 + blue * 0.11 > 140 ? '#000000' : '#ffffff' // can be told from the text's colour
+  g.textAlign = 'center'
+  g.textBaseline = 'middle'
+  g.lineJoin = 'round'
+  if (t.style === 'box') { g.fillStyle = other; trace(g, 'rounded', w + px * 0.7, h + px * 0.3); g.fill() }
+  if (t.style === 'shadow') { g.shadowColor = 'rgba(0,0,0,0.75)'; g.shadowBlur = (px * 0.25 * g.canvas.width) / W }
+  g.strokeStyle = other
+  g.lineWidth = px * 0.14
+  g.fillStyle = t.colour
+  lines.forEach((l, i) => {
+    const y = (i + 0.5) * px * 1.2 - h / 2
+    if (t.style === 'outline') g.strokeText(l, 0, y)
+    g.fillText(l, 0, y)
+  })
+  g.restore()
+}
+const ruler = document.createElement('canvas').getContext('2d')
+
+async function picture(w: number, h: number, type: string, draw: (c: HTMLCanvasElement) => void) {
+  const c = document.createElement('canvas')
+  c.width = Math.max(1, Math.round(w))
+  c.height = Math.max(1, Math.round(h))
+  draw(c)
+  const b = await new Promise<Blob | null>((r) => c.toBlob(r, type, 0.92))
+  if (!b) throw new Error('The picture couldn’t be made. Try a smaller size.')
+  return b
 }
 const pixels = ({ ratio, size }: Shape): [number, number] => {
   const [a, b] = ratio.split(':').map(Number)
@@ -168,17 +199,34 @@ function Arrange({ cells, setCells, shape: wanted, setShape, close }: { cells: C
   const [heard, setHeard] = useState<number>() // the video whose sound is used, 0 = none
   const sound = heard === 0 || clips.some((p) => p.id === heard) ? heard : clips[0]?.id
   const [making, setMaking] = useState(false)
+  const [texts, setTexts] = useState<Words[]>([])
+  const [on, setOn] = useState<number>() // the chosen text
+  const { fonts, add: addFonts } = useFonts(texts.length > 0)
+  const changeText = (id: number, f: (t: Words) => Partial<Words>) => setTexts((l) => l.map((t) => (t.id === id ? { ...t, ...f(t) } : t)))
+  const pickText = (id?: number) => { // an empty one is not kept
+    setTexts((l) => l.filter((t) => t.id === id || t.text.trim()))
+    setOn(id)
+    if (id !== undefined) { setSel(undefined); setSwap(false) }
+  }
+  const addText = (from?: Words) => {
+    const id = 1 + Math.max(0, ...texts.map((t) => t.id)), y = from ? from.y + 0.1 : 0.5
+    setTexts([...texts, { text: 'Your text', font: 'Montserrat', size: 0.1, colour: '#ffffff', x: 0.5, tilt: 0, bold: true, style: 'shadow', ...from, y: y > 0.95 ? 0.1 : y, id }])
+    setOn(id)
+    setSel(undefined)
+    setSwap(false)
+  }
   const [W, H] = pixels(shape), gap = (border / 100) * Math.min(W, H)
   const { cells: rects, dividers } = arrange(plan, weights, W, H, gap)
   const canvas = useRef<HTMLCanvasElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const [wide, setWide] = useState(0) // of the preview, in points of the screen
 
-  const draw = (c: HTMLCanvasElement, still = false) => { // still: without the videos
+  const draw = (c: HTMLCanvasElement, part: 'all' | 'back' | 'front' = 'all') => { // what is behind the videos, and over them
     const g = c.getContext('2d')
     if (!g) throw new Error('This browser can’t draw the picture.')
     g.setTransform(c.width / W, 0, 0, c.height / H, 0, 0)
     g.imageSmoothingQuality = 'high'
+    if (part === 'front') { texts.forEach((t) => write(g, t, W, H)); return }
     g.fillStyle = colour
     g.fillRect(0, 0, W, H)
     const b = behind && pics[behind.id]
@@ -187,8 +235,8 @@ function Arrange({ cells, setCells, shape: wanted, setShape, close }: { cells: C
       g.drawImage(b, v.x, v.y, v.w, v.h, 0, 0, W, H)
     }
     rects.forEach((r, i) => {
-      const cell = cells[i], { item, mx, my, soft } = cell, pic = pics[item.id]
-      if (still && item.kind === 'video') return
+      const cell = cells[i], { item, mx, my } = cell, pic = pics[item.id]
+      if (part === 'back' && item.kind === 'video') return
       if (!pic || pic === 'failed') { g.fillStyle = '#27272a'; g.fillRect(r.x, r.y, r.w, r.h); return }
       const a = angle(cell), b = box(r, a), v = visible(pic.width, pic.height, b, cell)
       const paint = (to: CanvasRenderingContext2D) => { // around the middle of the cell
@@ -198,25 +246,32 @@ function Arrange({ cells, setCells, shape: wanted, setShape, close }: { cells: C
         to.drawImage(pic, v.x, v.y, v.w, v.h, -b.w / 2, -b.h / 2, b.w, b.h)
       }
       g.save()
-      if (soft) {
-        const layer = document.createElement('canvas'), k = c.width / W
-        layer.width = Math.max(1, Math.round(r.w * k))
-        layer.height = Math.max(1, Math.round(r.h * k))
-        const l = layer.getContext('2d')
-        if (!l) return
-        l.setTransform(layer.width / r.w, 0, 0, layer.height / r.h, layer.width / 2, layer.height / 2)
-        l.imageSmoothingQuality = 'high'
-        l.save()
-        paint(l)
-        l.restore()
-        fade(l, r.w, r.h, soft)
-        g.drawImage(layer, r.x, r.y, r.w, r.h)
+      if (shaped(cell)) {
+        const k = c.width / W
+        const layer = (f: (to: CanvasRenderingContext2D) => void) => {
+          const l = document.createElement('canvas')
+          l.width = Math.max(1, Math.round(r.w * k))
+          l.height = Math.max(1, Math.round(r.h * k))
+          const to = l.getContext('2d')
+          to?.setTransform(l.width / r.w, 0, 0, l.height / r.h, l.width / 2, l.height / 2)
+          if (to) f(to)
+          return l
+        }
+        g.drawImage(layer((to) => {
+          to.imageSmoothingQuality = 'high'
+          to.save()
+          paint(to)
+          to.restore()
+          to.globalCompositeOperation = 'destination-in'
+          to.drawImage(layer((m) => stencil(m, cell, r.w, r.h, k)), -r.w / 2, -r.h / 2, r.w, r.h)
+        }), r.x, r.y, r.w, r.h)
       } else {
         g.translate(r.x + r.w / 2, r.y + r.h / 2)
         paint(g)
       }
       g.restore()
     })
+    if (part === 'all') texts.forEach((t) => write(g, t, W, H))
   }
   useEffect(() => {
     if (!stage.current) return
@@ -242,14 +297,17 @@ function Arrange({ cells, setCells, shape: wanted, setShape, close }: { cells: C
     return visible(p.width, p.height, box(rects[i], a), { ...v.crop, fx: v.crop.fx - (x * Math.cos(a) + y * Math.sin(a)) / p.width, fy: v.crop.fy - (y * Math.cos(a) - x * Math.sin(a)) / p.height }).crop
   })
 
-  const hand = useRef<{ at: Map<number, { x: number; y: number }>; cell?: number; divider?: { d: Divider; from: Weights; x: number; y: number }; moved: boolean }>({ at: new Map(), moved: false })
+  const moveText = (id: number, dx: number, dy: number, zoom = 1) => changeText(id, (t) => ({ x: between(0, t.x + dx / wide, 1), y: between(0, t.y + (dy * W) / H / wide, 1), size: between(0.02, t.size * zoom, 0.6) }))
+
+  const hand = useRef<{ at: Map<number, { x: number; y: number }>; cell?: number; text?: number; divider?: { d: Divider; from: Weights; x: number; y: number }; moved: boolean }>({ at: new Map(), moved: false })
   const middle = () => { const l = [...hand.current.at.values()], n = l.length; return { x: l.reduce((a, p) => a + p.x, 0) / n, y: l.reduce((a, p) => a + p.y, 0) / n, far: n > 1 ? Math.hypot(l[0].x - l[1].x, l[0].y - l[1].y) : 0 } }
   const down = (e: React.PointerEvent) => {
-    const h = hand.current, el = (e.target as HTMLElement).closest<HTMLElement>('[data-cell],[data-divider]')
+    const h = hand.current, el = (e.target as HTMLElement).closest<HTMLElement>('[data-cell],[data-divider],[data-text]')
     if (!el || e.button) return
     if (!h.at.size) {
       h.moved = false
       h.cell = el.dataset.cell === undefined ? undefined : Number(el.dataset.cell)
+      h.text = el.dataset.text === undefined ? undefined : Number(el.dataset.text)
       h.divider = el.dataset.divider === undefined ? undefined : { d: dividers[Number(el.dataset.divider)], from: weights, x: e.clientX, y: e.clientY }
     }
     h.at.set(e.pointerId, { x: e.clientX, y: e.clientY })
@@ -265,6 +323,9 @@ function Arrange({ cells, setCells, shape: wanted, setShape, close }: { cells: C
     if (h.divider) {
       const { d, from, x, y } = h.divider
       setMoved({ plan, weights: moveDivider(from, d, ((d.axis === 'x' ? e.clientX - x : e.clientY - y) * W) / wide) })
+    } else if (h.text !== undefined) {
+      const now = middle(), k = before.far && now.far ? now.far / before.far : 1
+      moveText(h.text, now.x - before.x, now.y - before.y, k)
     } else if (h.cell !== undefined) {
       const now = middle()
       adjust(h.cell, now.x - before.x, now.y - before.y, before.far && now.far ? now.far / before.far : 1)
@@ -275,52 +336,62 @@ function Arrange({ cells, setCells, shape: wanted, setShape, close }: { cells: C
       setCells((l) => l.map((c, k) => (k === i ? l[sel] : k === sel ? l[i] : c)))
       setSwap(false)
     }
+    pickText()
     setSel(sel === i && !swap ? undefined : i)
   }
   const up = (e: React.PointerEvent) => {
     const h = hand.current
-    if (h.at.delete(e.pointerId) && e.type === 'pointerup' && !h.at.size && !h.moved && h.cell !== undefined) tap(h.cell)
+    if (!h.at.delete(e.pointerId) || e.type !== 'pointerup' || h.at.size || h.moved) return
+    if (h.cell !== undefined) tap(h.cell)
+    else if (h.text !== undefined) pickText(on === h.text ? undefined : h.text)
   }
   useEffect(() => { // React's own wheel handler can't keep the page from scrolling
     const s = stage.current
-    if (!s || sel === undefined) return
-    const f = (e: WheelEvent) => { e.preventDefault(); adjust(sel, 0, 0, Math.exp(-e.deltaY / 500)) }
+    if (!s || (sel === undefined && on === undefined)) return
+    const f = (e: WheelEvent) => {
+      const k = Math.exp(-e.deltaY / 500)
+      e.preventDefault()
+      if (on !== undefined) moveText(on, 0, 0, k)
+      else if (sel !== undefined) adjust(sel, 0, 0, k)
+    }
     s.addEventListener('wheel', f, { passive: false })
     return () => s.removeEventListener('wheel', f)
   })
-  const keys = (e: React.KeyboardEvent, i: number) => {
+  const keys = (e: React.KeyboardEvent, i: number, go = adjust) => {
     const by: Record<string, [number, number, number?]> = { ArrowLeft: [-12, 0], ArrowRight: [12, 0], ArrowUp: [0, -12], ArrowDown: [0, 12], '+': [0, 0, 1.1], '-': [0, 0, 1 / 1.1] }
-    if (by[e.key]) { e.preventDefault(); adjust(i, ...by[e.key]) }
+    if (by[e.key]) { e.preventDefault(); go(i, ...by[e.key]) }
   }
 
-  const make = async (still = false) => {
-    const c = document.createElement('canvas')
-    c.width = W
-    c.height = H
-    draw(c, still)
-    const b = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', 0.92))
-    if (!b) throw new Error('The picture couldn’t be made. Try a smaller size.')
+  const make = async () => {
+    const b = await picture(W, H, 'image/jpeg', draw)
     const d = new Date(), two = (n: number) => String(n).padStart(2, '0')
     return new File([b], `Grid_${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}-${two(d.getMinutes())}-${two(d.getSeconds())}.jpg`, { type: 'image/jpeg' })
   }
   const finish = async () => {
     setBusy(true)
     try {
-      const file = await make(clips.length > 0)
-      if (clips.length) { // the picture has everything that stands still, the M30 lays the videos over it
+      if (clips.length) { // pictures of everything that stands still; the M30 puts the videos between them
+        const f = new FormData(), edges: [Edge, number, number][] = []
         const films = cells.flatMap((c, i) => {
           const p = pics[c.item.id], r = rects[i]
           if (c.item.kind !== 'video' || !p || p === 'failed') return []
           const v = visible(p.width, p.height, box(r, angle(c)), c)
-          return [{ ...r, id: c.item.id, sx: v.x / p.width, sy: v.y / p.height, sw: v.w / p.width, sh: v.h / p.height, mirror: c.mx < 0, flip: c.my < 0, angle: angle(c), soft: c.soft }]
+          edges.push([c, r.w, r.h])
+          return [{ ...r, id: c.item.id, sx: v.x / p.width, sy: v.y / p.height, sw: v.w / p.width, sh: v.h / p.height, mirror: c.mx < 0, flip: c.my < 0, angle: angle(c) }]
         })
-        const f = new FormData()
         f.append('plan', JSON.stringify({ w: W, h: H, sound: films.findIndex((x) => x.id === sound), cells: films }))
-        f.append('back', file)
+        f.append('back', await picture(W, H, 'image/jpeg', (c) => draw(c, 'back')))
+        if (texts.length) f.append('front', await picture(W, H, 'image/png', (c) => draw(c, 'front')))
+        for (const [i, [edge, w, h]] of edges.entries()) if (shaped(edge)) f.append(`mask${i}`, await picture(w, h, 'image/png', (c) => {
+          const g = c.getContext('2d')
+          g?.setTransform(c.width / w, 0, 0, c.height / h, c.width / 2, c.height / 2)
+          if (g) stencil(g, edge, w, h, 1)
+        }))
         await api('/api/photos/gridvideo', { raw: f })
         setMaking(true)
         return
       }
+      const file = await make()
       setResult({ file, url: URL.createObjectURL(file), saved: false })
     } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false) }
   }
@@ -343,11 +414,11 @@ function Arrange({ cells, setCells, shape: wanted, setShape, close }: { cells: C
       buttons={() => <Button onClick={() => setAdding(undefined)}>Cancel</Button>}
       pick={{ min: 1, max: 1, done: ([p]) => {
         if (!fits([...items.filter((_, i) => adding === 'add' || i !== sel), p])) return
-        if (adding === 'add') { setCells([...cells, cellOf(p)]); setNo(0) } else if (sel !== undefined) change(sel, () => cellOf(p))
+        if (adding === 'add') { setCells([...cells, cellOf(p)]); setNo(0) } else if (sel !== undefined) change(sel, ({ mask, soft, size }) => ({ ...cellOf(p), mask, soft, size }))
         setAdding(undefined)
       } }} />
   )
-  const ready = cells.every((c) => pics[c.item.id] instanceof HTMLCanvasElement) && (!behind || !!pics[behind.id]), chosen = sel === undefined ? undefined : cells[sel]
+  const ready = cells.every((c) => pics[c.item.id] instanceof HTMLCanvasElement) && (!behind || !!pics[behind.id]) && (!texts.length || !!fonts), words = texts.find((t) => t.id === on), chosen = sel === undefined ? undefined : cells[sel]
   const pct = (r: { x: number; y: number }) => ({ left: `${(r.x / W) * 100}%`, top: `${(r.y / H) * 100}%` })
   return (
     <div>
@@ -371,15 +442,47 @@ function Arrange({ cells, setCells, shape: wanted, setShape, close }: { cells: C
             {cells[i].item.kind === 'video' && <Play className="absolute bottom-1.5 right-1.5 size-5 drop-shadow" fill="white" />}
           </button>
         ))}
-        {dividers.map((d, i) => (
+        {on === undefined && dividers.map((d, i) => (
           <span key={i} data-divider={i} className={cx('absolute grid place-items-center', d.axis === 'x' ? '-ml-3 w-6 cursor-col-resize' : '-mt-3 h-6 cursor-row-resize')}
             style={{ ...pct(d), ...(d.axis === 'x' ? { height: `${(d.h / H) * 100}%` } : { width: `${(d.w / W) * 100}%` }) }}>
             <span className={cx('rounded-full bg-blue-500 shadow ring-1 ring-white/70', d.axis === 'x' ? 'h-8 w-1.5' : 'h-1.5 w-8')} />
           </span>
         ))}
+        {ruler && texts.map((t) => {
+          const { w, h } = measure(ruler, t, Math.min(W, H))
+          return <button key={t.id} data-text={t.id} aria-pressed={on === t.id} aria-label={`Text: ${t.text}. Arrow keys move it, plus and minus change its size.`}
+            onClick={(e) => { if (!e.detail) pickText(on === t.id ? undefined : t.id) }} onKeyDown={(e) => keys(e, t.id, moveText)}
+            className={cx('absolute box-content cursor-grab rounded-lg p-2 outline-none active:cursor-grabbing focus-visible:ring-4 focus-visible:ring-blue-400', on === t.id && 'ring-2 ring-blue-500')}
+            style={{ ...pct({ x: t.x * W, y: t.y * H }), width: `${(w / W) * 100}%`, height: `${(h / H) * 100}%`, transform: `translate(-50%, -50%) rotate(${t.tilt}deg)` }} />
+        })}
       </div>
 
-      {chosen && sel !== undefined ? (
+      {words ? (
+        <div className="mx-auto mt-4 max-w-2xl space-y-3">
+          <textarea aria-label="Text" rows={Math.min(4, words.text.split('\n').length)} maxLength={500} value={words.text} onFocus={(e) => e.target.select()} onChange={(e) => changeText(words.id, () => ({ text: e.target.value }))}
+            className="w-full resize-none rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-base outline-none focus:border-blue-500" />
+          <div role="group" aria-label="Font" className="flex gap-2 overflow-x-auto pb-2">
+            {!fonts ? <Spinner /> : fonts.map((f) => <button key={f.url} aria-pressed={f.name === words.font} onClick={() => changeText(words.id, () => ({ font: f.name }))} className={cx(chip(f.name === words.font), 'h-11 shrink-0 whitespace-nowrap !py-0 !text-lg')} style={{ fontFamily: `"${f.name}"` }}>{f.name}</button>)}
+            <label title="They are kept in Drive, in the folder Fonts" className={cx(chip(false), 'relative flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap !py-0 focus-within:outline-2 focus-within:outline-blue-400')}><Plus className="size-4" />Add a font
+              <input type="file" multiple accept={`${FONT_TYPES},font/*`} className="sr-only" onChange={(e) => { addFonts([...(e.target.files ?? [])]); e.target.value = '' }} />
+            </label>
+          </div>
+          <Colours what="text" value={words.colour} set={(c) => changeText(words.id, () => ({ colour: c }))} />
+          <div className="flex flex-wrap gap-2">
+            {STYLES.map(([s, name]) => <button key={s} aria-pressed={s === words.style} onClick={() => changeText(words.id, () => ({ style: s }))} className={chip(s === words.style)}>{name}</button>)}
+            <button aria-label="Bold" aria-pressed={words.bold} onClick={() => changeText(words.id, (t) => ({ bold: !t.bold }))} className={chip(words.bold)}><Bold className="size-5" /></button>
+          </div>
+          <div>
+            <Slider label="Size" min={0.02} max={0.6} step={0.005} value={words.size} set={(size) => changeText(words.id, () => ({ size }))} />
+            <Slider label={`Tilt${words.tilt ? ` ${words.tilt}°` : ''}`} min={-180} max={180} step={1} value={words.tilt} set={(n) => changeText(words.id, () => ({ tilt: Math.abs(n) < 4 ? 0 : n }))} />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="primary" icon={<Check className="size-4" />} onClick={() => pickText()}>OK</Button>
+            <Button icon={<Copy className="size-4" />} onClick={() => addText(words)}>Copy</Button>
+            <Button icon={<Trash2 className="size-4" />} onClick={() => { setTexts(texts.filter((t) => t.id !== words.id)); setOn(undefined) }}>Remove</Button>
+          </div>
+        </div>
+      ) : chosen && sel !== undefined ? (
         <div className="mx-auto mt-4 max-w-2xl">
           <div className="flex justify-center gap-1">
             <Tool label="Replace" onClick={() => setAdding('replace')}><RefreshCcw /></Tool>
@@ -389,12 +492,19 @@ function Arrange({ cells, setCells, shape: wanted, setShape, close }: { cells: C
             <Tool label="Flip" on={chosen.my < 0} onClick={() => change(sel, (c) => ({ my: c.my < 0 ? 1 : -1 }))}><FlipHorizontal2 /></Tool>
             <Tool label="Remove" disabled={cells.length <= 2} onClick={() => { setCells(cells.filter((_, k) => k !== sel)); setSel(undefined); setSwap(false); setNo(0) }}><Trash2 /></Tool>
           </div>
-          <label className="mt-2 flex items-center gap-3 text-sm text-zinc-300"><span className="w-20">Zoom</span><input type="range" min={1} max={MAX_ZOOM} step={0.01} value={chosen.z} onChange={(e) => { const z = Number(e.target.value); adjust(sel, 0, 0, z / chosen.z) }} className="h-10 flex-1 accent-blue-500" /></label>
-          <label className="flex items-center gap-3 text-sm text-zinc-300"><span className="w-20">Tilt{chosen.tilt ? ` ${chosen.tilt}°` : ''}</span><input type="range" min={-45} max={45} step={1} value={chosen.tilt} onChange={(e) => { const tilt = Number(e.target.value); change(sel, () => ({ tilt: Math.abs(tilt) < 2 ? 0 : tilt })) /* easy to get straight again */ }} className="h-10 flex-1 accent-blue-500" /></label>
-          <label className="flex items-center gap-3 text-sm text-zinc-300"><span className="w-20">Soft edges</span><input type="range" min={0} max={1} step={0.05} value={chosen.soft} onChange={(e) => change(sel, () => ({ soft: Number(e.target.value) }))} className="h-10 flex-1 accent-blue-500" /></label>
+          <div role="group" aria-label="Shape of the photo" className="mt-3 flex gap-2 overflow-x-auto pb-2">
+            {Object.entries(MASKS).map(([m, { name, points }]) => <button key={m} title={name} aria-label={name} aria-pressed={m === chosen.mask} onClick={() => change(sel, () => ({ mask: m }))} className={cx(chip(m === chosen.mask), 'grid size-12 shrink-0 place-items-center !p-0')}>
+              <svg viewBox="-16 -16 32 32" className="size-8" fill="currentColor"><polygon points={points(30, 30).map((p) => p.map((n) => n.toFixed(1)).join()).join(' ')} /></svg>
+            </button>)}
+          </div>
+          <Slider label="Zoom" min={1} max={MAX_ZOOM} step={0.01} value={chosen.z} set={(z) => adjust(sel, 0, 0, z / chosen.z)} />
+          <Slider label={`Tilt${chosen.tilt ? ` ${chosen.tilt}°` : ''}`} min={-45} max={45} step={1} value={chosen.tilt} set={(n) => change(sel, () => ({ tilt: Math.abs(n) < 2 ? 0 : n })) /* easy to get straight again */} />
+          <Slider label="Edge blur" min={0} max={1} step={0.02} value={chosen.soft} set={(soft) => change(sel, () => ({ soft }))} />
+          <Slider label="Shape size" min={0.4} max={1} step={0.01} value={chosen.size} set={(size) => change(sel, () => ({ size }))} />
+          <Button className="mt-2" icon={<Copy className="size-4" />} onClick={() => setCells((l) => l.map((c) => ({ ...c, mask: chosen.mask, soft: chosen.soft, size: chosen.size })))}>Same shape and blur for all</Button>
           {swap && <p aria-live="polite" className="text-center text-sm text-blue-300">Tap the photo to swap it with.</p>}
         </div>
-      ) : <p className="mt-4 text-center text-sm text-zinc-400">Drag a photo to move it, pinch to zoom, drag a blue line to change the sizes. Tap a photo for more.</p>}
+      ) : <p className="mt-4 text-center text-sm text-zinc-400">Drag a photo to move it, pinch to zoom, drag a blue line to change the sizes. Tap a photo for shapes, blur and more.</p>}
 
       <div className="mt-6 space-y-6">
         <Section title={`Grid for ${plural(cells.length)}`}>
@@ -409,6 +519,10 @@ function Arrange({ cells, setCells, shape: wanted, setShape, close }: { cells: C
             })}
             {cells.length < MAX_PHOTOS && <button onClick={() => { setSel(undefined); setSwap(false); setAdding('add') }} className={cx(chip(false), 'grid size-16 shrink-0 place-items-center !p-0 text-xs')}><span className="grid place-items-center"><Plus className="size-5" />Photo</span></button>}
           </div>
+        </Section>
+        <Section title="Text">
+          <Button icon={<Type className="size-4" />} onClick={() => addText()}>Add text</Button>
+          {texts.length > 0 && <p className="mt-2 text-sm text-zinc-400">Drag a text to move it, pinch to resize, tap it to change it.</p>}
         </Section>
         {clips.length > 0 && <Section title="Sound">
           <div role="group" aria-label="Whose sound is used" className="flex flex-wrap gap-2">
@@ -425,15 +539,11 @@ function Arrange({ cells, setCells, shape: wanted, setShape, close }: { cells: C
             <input type="range" min={0} max={10} step={0.25} value={border} onChange={(e) => setBorder(Number(e.target.value))} className="h-10 flex-1 accent-blue-500" />
             <span className="w-14 text-right tabular-nums">{border ? `${Math.round(gap)} px` : 'None'}</span>
           </label>
-          <div role="group" aria-label="Colour or photo of the border" className="mt-1 flex flex-wrap items-center gap-2.5">
-            {COLOURS.map(([c, name]) => <button key={c} aria-label={`${name} border`} aria-pressed={!behind && c === colour} onClick={() => { setColour(c); setBehind(undefined) }} className={cx('size-9 cursor-pointer rounded-full border border-white/30 focus-visible:outline-2 focus-visible:outline-blue-400', !behind && c === colour && 'ring-2 ring-blue-500 ring-offset-2 ring-offset-ink')} style={{ background: c }} />)}
-            <label title="Any colour" className={cx('relative size-9 cursor-pointer rounded-full border border-white/30 focus-within:outline-2 focus-within:outline-blue-400', !behind && !COLOURS.some(([c]) => c === colour) && 'ring-2 ring-blue-500 ring-offset-2 ring-offset-ink')} style={{ background: 'conic-gradient(red, yellow, lime, cyan, blue, magenta, red)' }}>
-              <input type="color" aria-label="Any other colour for the border" value={colour} onChange={(e) => { setColour(e.target.value); setBehind(undefined) }} className="absolute inset-0 size-full cursor-pointer opacity-0" />
-            </label>
+          <Colours what="border" value={behind ? undefined : colour} set={(c) => { setColour(c); setBehind(undefined) }}>
             <button aria-pressed={!!behind} onClick={() => setAdding('behind')} className={cx(chip(false), 'flex h-9 items-center gap-2 !py-0', behind && '!pl-1 ring-2 ring-blue-500 ring-offset-2 ring-offset-ink')}>
               {behind ? <Photo src={BEHIND.pic(behind, 'thumb')} alt="" className="size-7 rounded-lg object-cover" /> : <Images className="size-4" />}Photo
             </button>
-          </div>
+          </Colours>
         </Section>
         <Section title="Shape and resolution"><ShapePicker shape={shape} set={(s) => setShape(clips.length ? { ...s, size: wanted.size } : s)} video={clips.length > 0} /></Section>
       </div>
@@ -460,6 +570,24 @@ function Arrange({ cells, setCells, shape: wanted, setShape, close }: { cells: C
 }
 
 const Section = ({ title, children }: { title: string; children: ReactNode }) => <section><h2 className="mb-2 font-semibold">{title}</h2>{children}</section>
+
+function Slider({ label, set, ...rest }: { label: string; value: number; min: number; max: number; step: number; set: (n: number) => void }) {
+  return <label className="flex items-center gap-3 text-sm text-zinc-300"><span className="w-24 tabular-nums">{label}</span><input type="range" {...rest} onChange={(e) => set(Number(e.target.value))} className="h-10 min-w-0 flex-1 accent-blue-500" /></label>
+}
+
+/** Some colours and a picker for all others. Without a value none of them is chosen. */
+function Colours({ what, value, set, children }: { what: string; value?: string; set: (c: string) => void; children?: ReactNode }) {
+  const ring = 'ring-2 ring-blue-500 ring-offset-2 ring-offset-ink'
+  return (
+    <div role="group" aria-label={`Colour of the ${what}`} className="mt-1 flex flex-wrap items-center gap-2.5 p-0.5">
+      {COLOURS.map(([c, name]) => <button key={c} aria-label={`${name} ${what}`} aria-pressed={c === value} onClick={() => set(c)} className={cx('size-9 cursor-pointer rounded-full border border-white/30 focus-visible:outline-2 focus-visible:outline-blue-400', c === value && ring)} style={{ background: c }} />)}
+      <label title="Any colour" className={cx('relative size-9 cursor-pointer rounded-full border border-white/30 focus-within:outline-2 focus-within:outline-blue-400', value && !COLOURS.some(([c]) => c === value) && ring)} style={{ background: 'conic-gradient(red, yellow, lime, cyan, blue, magenta, red)' }}>
+        <input type="color" aria-label={`Any other colour for the ${what}`} value={value ?? '#ffffff'} onChange={(e) => set(e.target.value)} className="absolute inset-0 size-full cursor-pointer opacity-0" />
+      </label>
+      {children}
+    </div>
+  )
+}
 
 function Tool({ label, on, children, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { label: string; on?: boolean }) {
   return <button {...rest} aria-pressed={on} className={cx('flex min-w-14 cursor-pointer flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[11px] hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-blue-400 disabled:pointer-events-none disabled:text-zinc-600 [&_svg]:size-6', on ? 'bg-blue-500/25 text-blue-300' : 'text-blue-400')}>{children}{label}</button>

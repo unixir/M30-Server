@@ -1,7 +1,7 @@
 package photos
 
-// Photo grids with videos. The page draws everything that stands still (border, photos, a picture of each video) as one
-// JPEG; ffmpeg lays the videos over it. Measured on the M30 at 1080x1080: about 2 s of work per second of video for one
+// Photo grids with videos. The page draws everything that stands still: border and photos as one JPEG, the shape of a
+// video and the text over all of it as PNGs. ffmpeg puts them together. Measured on the M30 at 1080x1080: about 2 s of work per second of video for one
 // Full HD video, 4 s for four of them, 7 s for two in 4K.
 
 import (
@@ -46,17 +46,18 @@ type gridCell struct {
 	SX, SY, SW, SH float64
 	Mirror, Flip   bool
 	Angle          float64
-	Soft           float64 // how far the edges fade, 0 to 1
 
 	file string
 	info clip
-	mask string // a picture of how visible each pixel is, for soft edges
+	mask []byte // a PNG, as see-through as the video shall be; none = all of it is seen
 }
 
 type gridPlan struct {
 	W, H  int
 	Sound int // which of the cells is heard, -1 = none
 	Cells []gridCell
+
+	back, front []byte // a JPEG behind the videos, a PNG over them (or none)
 }
 
 type clip struct {
@@ -119,7 +120,7 @@ func (s *Service) gridStop(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// gridStart takes the still picture (back, a JPEG) and the plan, and answers before the video is made.
+// gridStart takes the plan and the still pictures (back, front, mask0, mask1, ...), and answers before the video is made.
 func (s *Service) gridStart(w http.ResponseWriter, r *http.Request) {
 	u := auth.FromContext(r.Context())
 	r.Body = http.MaxBytesReader(w, r.Body, 20<<20)
@@ -128,20 +129,9 @@ func (s *Service) gridStart(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "the grid didn't arrive completely")
 		return
 	}
-	f, _, err := r.FormFile("back")
-	if err != nil {
-		httpx.Error(w, 400, "the grid didn't arrive completely")
-		return
-	}
-	defer f.Close()
-	back, err := io.ReadAll(f)
-	if err != nil {
-		httpx.Error(w, 400, "the grid didn't arrive completely")
-		return
-	}
-	if c, err := jpeg.DecodeConfig(bytes.NewReader(back)); err != nil || c.Width != p.W || c.Height != p.H {
-		httpx.Error(w, 422, "the still picture doesn't fit the grid")
-		return
+	p.back, p.front = part(r, "back"), part(r, "front")
+	for i := range p.Cells {
+		p.Cells[i].mask = part(r, fmt.Sprintf("mask%d", i))
 	}
 	if err := p.check(); err != nil {
 		httpx.Error(w, 422, err.Error())
@@ -154,9 +144,11 @@ func (s *Service) gridStart(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 404, "one of the videos is gone")
 			return
 		}
-		if c.file, err = drive.SafeJoin(s.home(u.Name), rel); failed(w, err) {
+		file, err := drive.SafeJoin(s.home(u.Name), rel)
+		if failed(w, err) {
 			return
 		}
+		c.file = file
 	}
 	ctx, stop := context.WithTimeout(context.Background(), gridTime)
 	s.grids.mu.Lock()
@@ -174,7 +166,7 @@ func (s *Service) gridStart(w http.ResponseWriter, r *http.Request) {
 	s.grids.mu.Unlock()
 	go func() {
 		defer stop()
-		file, err := s.makeGrid(ctx, u.Name, p, back, func(part float64) {
+		file, err := s.makeGrid(ctx, u.Name, p, func(part float64) {
 			s.grids.mu.Lock()
 			j.Done = part
 			s.grids.mu.Unlock()
@@ -197,9 +189,26 @@ func (s *Service) gridStart(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
+// part is a file of the form, nil if there is none.
+func part(r *http.Request, name string) []byte {
+	f, _, err := r.FormFile(name)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	b, _ := io.ReadAll(f) // half a picture is refused by check
+	return b
+}
+
 func (p *gridPlan) check() error {
 	if p.W < 2 || p.H < 2 || p.W > gridSide || p.H > gridSide || p.W%2+p.H%2 != 0 {
 		return fmt.Errorf("a video grid can have at most %d px", gridSide)
+	}
+	if c, err := jpeg.DecodeConfig(bytes.NewReader(p.back)); err != nil || c.Width != p.W || c.Height != p.H {
+		return errors.New("the still picture doesn't fit the grid")
+	}
+	if c, err := png.DecodeConfig(bytes.NewReader(p.front)); p.front != nil && (err != nil || c.Width != p.W || c.Height != p.H) {
+		return errors.New("the text doesn't fit the grid")
 	}
 	if len(p.Cells) < 1 || len(p.Cells) > gridVideos {
 		return fmt.Errorf("a grid can have up to %d videos", gridVideos)
@@ -211,15 +220,18 @@ func (p *gridPlan) check() error {
 		return from >= -0.001*all && size > 0.01*all && from+size <= 1.001*all
 	} // NaN fails too
 	for _, c := range p.Cells {
-		if !in(c.X, c.W, float64(p.W)) || !in(c.Y, c.H, float64(p.H)) || !in(c.SX, c.SW, 1) || !in(c.SY, c.SH, 1) || c.Soft < 0 || c.Soft > 1 || math.Abs(c.Angle) > 7 {
+		if !in(c.X, c.W, float64(p.W)) || !in(c.Y, c.H, float64(p.H)) || !in(c.SX, c.SW, 1) || !in(c.SY, c.SH, 1) || math.Abs(c.Angle) > 7 {
 			return errors.New("a video is outside of the grid")
+		}
+		if m, err := png.DecodeConfig(bytes.NewReader(c.mask)); c.mask != nil && (err != nil || m.Width > gridSide || m.Height > gridSide) {
+			return errors.New("the shape of a video can't be read")
 		}
 	}
 	return nil
 }
 
 // makeGrid returns the finished file's path in the photos folder.
-func (s *Service) makeGrid(ctx context.Context, user string, p gridPlan, back []byte, done func(float64)) (string, error) {
+func (s *Service) makeGrid(ctx context.Context, user string, p gridPlan, done func(float64)) (string, error) {
 	s.grids.turn.Lock()
 	defer s.grids.turn.Unlock()
 	if ctx.Err() != nil {
@@ -233,9 +245,17 @@ func (s *Service) makeGrid(ctx context.Context, user string, p gridPlan, back []
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	still, out := filepath.Join(dir, "back.jpg"), filepath.Join(dir, "out.mp4")
-	if err := os.WriteFile(still, back, 0o644); err != nil {
-		return "", err
+	files := map[string][]byte{"back.jpg": p.back, "front.png": p.front}
+	for i, c := range p.Cells {
+		files[fmt.Sprintf("mask%d.png", i)] = c.mask
+	}
+	for name, b := range files {
+		if b == nil {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+			return "", err
+		}
 	}
 	length := 0.0
 	for i := range p.Cells {
@@ -243,15 +263,9 @@ func (s *Service) makeGrid(ctx context.Context, user string, p gridPlan, back []
 			return "", fmt.Errorf("video %d can't be read", i+1)
 		}
 		length = max(length, p.Cells[i].info.Seconds)
-		if c := &p.Cells[i]; c.Soft > 0 {
-			c.mask = filepath.Join(dir, fmt.Sprintf("mask%d.png", i))
-			if err := softMask(c.mask, c.place(p), c.Soft); err != nil {
-				return "", err
-			}
-		}
 	}
 	length = min(length, gridSeconds)
-	args := append([]string{"-n", "19", "ffmpeg"}, gridArgs(p, still, out, length)...)
+	args := append([]string{"-n", "19", "ffmpeg"}, gridArgs(p, dir, length)...)
 	cmd := exec.CommandContext(ctx, "nice", args...)
 	var errs bytes.Buffer
 	cmd.Stderr = &errs
@@ -278,7 +292,7 @@ func (s *Service) makeGrid(ctx context.Context, user string, p gridPlan, back []
 	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
 		return "", err
 	}
-	return rel, os.Rename(out, to)
+	return rel, os.Rename(filepath.Join(dir, "out.mp4"), to)
 }
 
 func probe(ctx context.Context, file string) (c clip, err error) {
@@ -313,32 +327,15 @@ func (c gridCell) place(p gridPlan) image.Rectangle {
 		min(p.W, 2*int(math.Ceil((c.X+c.W)/2))), min(p.H, 2*int(math.Ceil((c.Y+c.H)/2))))
 }
 
-// softMask draws the same fading edges as fade() in Layouts.tsx.
-func softMask(file string, r image.Rectangle, soft float64) error {
-	w, h := r.Dx(), r.Dy()
-	edge := soft * float64(min(w, h)) / 2
-	at := func(i, n int) float64 {
-		t := min(1, (float64(min(i, n-1-i))+0.5)/edge)
-		return t * t * (3 - 2*t)
-	}
-	m := image.NewGray(image.Rect(0, 0, w, h))
-	for y := range h {
-		for x := range w {
-			m.Pix[y*m.Stride+x] = uint8(255*at(x, w)*at(y, h) + 0.5)
-		}
-	}
-	f, err := os.Create(file)
-	if err != nil {
-		return err
-	}
-	return errors.Join(png.Encode(f, m), f.Close())
-}
-
-// gridArgs: the shorter videos start again until the longest one ends.
-func gridArgs(p gridPlan, still, out string, length float64) []string {
-	a := []string{"-hide_banner", "-nostdin", "-y", "-v", "error", "-nostats", "-progress", "pipe:1", "-i", still}
+// gridArgs works with the pictures makeGrid put into dir. The shorter videos start again until the longest one ends.
+func gridArgs(p gridPlan, dir string, length float64) []string {
+	a := []string{"-hide_banner", "-nostdin", "-y", "-v", "error", "-nostats", "-progress", "pipe:1", "-i", filepath.Join(dir, "back.jpg")}
 	f := "[0:v]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[g0]"
-	var masks []string
+	var pngs []string // come after the videos
+	add := func(name string) int {
+		pngs = append(pngs, "-i", filepath.Join(dir, name))
+		return len(p.Cells) + len(pngs)/2
+	}
 	for i, c := range p.Cells {
 		if c.info.Seconds < length-0.05 {
 			a = append(a, "-stream_loop", "-1")
@@ -367,17 +364,21 @@ func gridArgs(p gridPlan, still, out string, length float64) []string {
 			f += ",zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
 		}
 		f += fmt.Sprintf(",format=yuv420p[v%d]", i)
-		if c.mask != "" {
-			masks = append(masks, "-i", c.mask)
-			f += fmt.Sprintf(";[%d:v]format=gray[m%d];[v%d][m%d]alphamerge[v%d]", len(p.Cells)+len(masks)/2, i, i, i, i)
+		if c.mask != nil {
+			f += fmt.Sprintf(";[%d:v]format=rgba,alphaextract,scale=%d:%d[m%d];[v%d][m%d]alphamerge[v%d]", add(fmt.Sprintf("mask%d.png", i)), w, h, i, i, i, i)
 		}
 		f += fmt.Sprintf(";[g%d][v%d]overlay=%d:%d[g%d]", i, i, r.Min.X, r.Min.Y, i+1)
 	}
-	a = append(append(a, masks...), "-filter_complex", f, "-map", fmt.Sprintf("[g%d]", len(p.Cells)))
+	last := fmt.Sprintf("[g%d]", len(p.Cells))
+	if p.front != nil {
+		f += fmt.Sprintf(";[%d:v]scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[front];%s[front]overlay[all]", add("front.png"), last)
+		last = "[all]"
+	}
+	a = append(append(a, pngs...), "-filter_complex", f, "-map", last)
 	if p.Sound >= 0 {
 		a = append(a, "-map", fmt.Sprintf("%d:a:0?", p.Sound+1), "-c:a", "aac", "-b:a", "160k")
 	}
 	return append(a, "-map_metadata", "-1", // the place where a video was taken stays out
 		"-t", strconv.FormatFloat(length, 'f', 3, 64), "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-		"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-movflags", "+faststart", out)
+		"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-movflags", "+faststart", filepath.Join(dir, "out.mp4"))
 }
