@@ -94,12 +94,14 @@ export const fileUrl = (path: string, inline = false) =>
   `/api/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`
 
 // ---------- uploads (chunked, resumable, global tray) ----------
-export type Upload = { id: number; key: string; name: string; size: number; sent: number; state: 'uploading' | 'done' | 'error'; error?: string; stop: AbortController }
+export type Upload = { id: number; key: string; at: string; name: string; size: number; sent: number; state: 'uploading' | 'done' | 'error'; error?: string; stop: AbortController }
 type Job = { f: File; u: Upload; dir: string; again?: boolean }
 let uploads: Upload[] = []
 const listeners = new Set<() => void>()
 const emit = () => { uploads = [...uploads]; listeners.forEach((l) => l()) }
 let nextId = 1
+/** Throws away the pieces of an upload on the server. */
+const drop = (u: Upload) => fetch(`/api/files/upload?${u.at}`, { method: 'DELETE', credentials: 'same-origin' }).catch(() => null)
 let owner = 0 // whose uploads these are: the logged-in user
 const kept = new Set<string>() // stored in this browser: these survive a refresh
 const CHUNK = 8 << 20
@@ -111,7 +113,7 @@ export function useUploads() {
   )
 }
 export function clearUploads() {
-  uploads.filter((u) => u.state === 'error').forEach((u) => forget(u.key))
+  uploads.filter((u) => u.state === 'error').forEach((u) => { forget(u.key); drop(u) })
   uploads = uploads.filter((u) => u.state === 'uploading')
   emit()
 }
@@ -123,7 +125,7 @@ export function cancelUploads() {
 }
 
 const job = (f: File, dir: string, key: string, sent = 0): Job =>
-  ({ f, dir, again: false, u: { id: nextId++, key, name: f.name, size: f.size, sent, state: 'uploading', stop: new AbortController() } })
+  ({ f, dir, again: false, u: { id: nextId++, key, at: `path=${encodeURIComponent(joinPath(dir, f.name))}&id=${key}`, name: f.name, size: f.size, sent, state: 'uploading', stop: new AbortController() } })
 
 /** Uploads files into `dir` (relative to the user's home). Resolves when all are finished. */
 export async function uploadFiles(files: File[], dir: string, onDone?: () => void) {
@@ -166,7 +168,6 @@ async function send(jobs: Job[]) {
   emit()
   for (const { f, u, dir, again } of jobs) {
     if (u.stop.signal.aborted && !u.sent) { forget(u.key); continue } // cancelled before its turn
-    const path = joinPath(dir, f.name)
     let offset = u.sent
     let retries = 0
     try {
@@ -176,7 +177,7 @@ async function send(jobs: Job[]) {
         u.stop.signal.throwIfAborted()
         const end = Math.min(f.size, offset + CHUNK)
         const final = end >= f.size ? '&final=1' : ''
-        const res = await fetch(`/api/files/upload?path=${encodeURIComponent(path)}&offset=${offset}${final}`, {
+        const res = await fetch(`/api/files/upload?${u.at}&offset=${offset}${final}`, {
           method: 'PUT', body: f.slice(offset, end), credentials: 'same-origin', signal: u.stop.signal,
         }).catch(() => null)
         u.stop.signal.throwIfAborted()
@@ -198,7 +199,7 @@ async function send(jobs: Job[]) {
       if (u.stop.signal.aborted) {
         forget(u.key)
         // The pieces that arrived are of no use any more.
-        await fetch(`/api/files/upload?path=${encodeURIComponent(path)}`, { method: 'DELETE', credentials: 'same-origin' }).catch(() => null)
+        await drop(u)
         continue
       }
       u.state = 'error'

@@ -1,11 +1,13 @@
 package drive
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"m30cloud/internal/auth"
@@ -86,5 +88,54 @@ func TestChunkedUploadAndTrash(t *testing.T) {
 	trash, _ := os.ReadDir(filepath.Join(data, "users", "bob", ".trash"))
 	if len(trash) != 1 {
 		t.Fatalf("expected 1 item in trash, got %d", len(trash))
+	}
+}
+
+// Two phones on one account send different photos with the same name, piece by piece at the same time.
+func TestSameNameAtOnce(t *testing.T) {
+	data := t.TempDir()
+	MakeHome(data, "bob")
+	mux := http.NewServeMux()
+	(&Handler{Data: data}).Routes(mux, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), &auth.User{ID: 1, Name: "bob"})))
+		})
+	})
+	put := func(id, rest, body string) int {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/api/files/upload?path=photos/Uploads/IMG_1.jpg&id="+id+rest, strings.NewReader(body)))
+		return rec.Code
+	}
+	const phones = 20
+	want := map[string]bool{}
+	for i := range phones {
+		id, half := fmt.Sprintf("p-%d", i), strings.Repeat(string(rune('a'+i)), 1000)
+		want[half+half] = true
+		if c := put(id, "&offset=0", half); c != 204 { // everybody's first half is there before any second half
+			t.Fatalf("first half %d", c)
+		}
+	}
+	var ends sync.WaitGroup
+	for i := range phones {
+		ends.Add(1)
+		go func() {
+			defer ends.Done()
+			if c := put(fmt.Sprintf("p-%d", i), "&offset=1000&final=1", strings.Repeat(string(rune('a'+i)), 1000)); c != 204 {
+				t.Errorf("second half %d", c)
+			}
+		}()
+	}
+	ends.Wait()
+	dir := filepath.Join(data, "users", "bob", "photos", "Uploads")
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		b, _ := os.ReadFile(filepath.Join(dir, f.Name()))
+		delete(want, string(b))
+	}
+	if len(files) != phones || len(want) != 0 {
+		t.Fatalf("%d files, %d photos missing or damaged", len(files), len(want))
+	}
+	if c := put("../x", "&offset=0", "x"); c != 400 {
+		t.Fatalf("an id with a path in it: %d", c)
 	}
 }

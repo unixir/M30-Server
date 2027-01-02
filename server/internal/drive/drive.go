@@ -10,9 +10,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"m30cloud/internal/auth"
@@ -42,6 +44,7 @@ func MakeHome(data, user string) {
 type Handler struct {
 	Data     string
 	OnChange func(user, rel string) // notified after uploads/moves (photo indexer)
+	finish   sync.Mutex             // one upload at a time picks its final name
 }
 
 func (h *Handler) Routes(mux *http.ServeMux, req func(http.Handler) http.Handler) {
@@ -259,6 +262,7 @@ func (h *Handler) emptyTrash(w http.ResponseWriter, r *http.Request) {
 }
 
 // upload takes the file in chunks: PUT ?path=x&offset=N (body = bytes), last chunk adds &final=1.
+// &id=x tells uploads of the same name apart, for example from two phones at once.
 // A retried chunk simply rewrites the same offset, so flaky mobile connections can resume.
 func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -273,7 +277,11 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	home := Home(h.Data, auth.FromContext(r.Context()).Name)
 	rel, _ := filepath.Rel(home, dst)
-	part := partFile(home, rel)
+	part, ok := partFile(home, rel, q.Get("id"))
+	if !ok {
+		httpx.Error(w, 400, "bad id")
+		return
+	}
 	if offset == 0 {
 		_ = os.Remove(part)
 	}
@@ -300,7 +308,9 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Get("final") == "1" {
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err == nil {
+			h.finish.Lock()
 			err = os.Rename(part, uniquePath(dst))
+			h.finish.Unlock()
 		}
 		if err != nil {
 			httpx.Error(w, 500, err.Error())
@@ -311,9 +321,15 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// partFile is where the pieces of an unfinished upload are collected.
-func partFile(home, rel string) string {
-	return filepath.Join(home, ".uploads", strings.ReplaceAll(filepath.ToSlash(rel), "/", "__")+".part")
+var uploadID = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
+// partFile is where the pieces of an unfinished upload are collected. A page from before ids existed sends none.
+func partFile(home, rel, id string) (string, bool) {
+	name := strings.ReplaceAll(filepath.ToSlash(rel), "/", "__")
+	if id != "" {
+		name = id
+	}
+	return filepath.Join(home, ".uploads", name+".part"), id == "" || uploadID.MatchString(id)
 }
 
 // cancelUpload throws away the pieces of an unfinished upload; a finished file stays.
@@ -324,7 +340,12 @@ func (h *Handler) cancelUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	home := Home(h.Data, auth.FromContext(r.Context()).Name)
 	rel, _ := filepath.Rel(home, dst)
-	if err := os.Remove(partFile(home, rel)); err != nil && !os.IsNotExist(err) {
+	part, ok := partFile(home, rel, r.URL.Query().Get("id"))
+	if !ok {
+		httpx.Error(w, 400, "bad id")
+		return
+	}
+	if err := os.Remove(part); err != nil && !os.IsNotExist(err) {
 		httpx.Error(w, 500, err.Error())
 		return
 	}
